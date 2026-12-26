@@ -1,0 +1,61 @@
+# 开发说明
+
+## 结构
+
+| 位置 | 内容 |
+|-|-|
+| `crates/core` | 图片、标注、测量、对比、拼接和取色，不依赖系统接口 |
+| `crates/platform` | macOS 系统接口：截屏、录屏、视频剪辑、HEIC、快捷键、文字识别、翻译、剪贴板 |
+| `crates/store` | 设置和历史记录 |
+| `src` | 界面和应用本身，使用 GPUI |
+
+翻译框架只提供 Swift 接口，因此 `crates/platform/swift` 中有一小段 Swift 代码，由 `build.rs` 编译。
+
+## 命令
+
+```bash
+cargo run                      # 运行
+cargo run -- --run capture     # 运行后立即截图
+cargo test --workspace         # 测试
+cargo clippy --workspace --all-targets
+./scripts/bundle.sh            # 生成 target/Snipeek.app
+./scripts/icon.sh              # 重新生成图标
+```
+
+`crates/platform` 的测试会截屏和录屏一秒，运行测试的终端需要有录屏权限。文字识别在新构建的程序中首次运行时，系统需要十几秒准备，`scripts/bundle.sh` 会在打包时完成。
+
+## 试跑界面
+
+`examples/trial.rs` 在一张虚构的屏幕上按脚本操作界面并保存画面，不会拍到真实屏幕，复制的内容放在单独的剪贴板中。例外是 `record`，它会录下试跑窗口所在的屏幕区域。
+
+```bash
+SNIPEEK_HOME=/tmp/snipeek cargo run --example trial -- script.txt pictures
+```
+
+```text
+open capture
+down 90 215
+drag 640 440
+up 640 440
+key r
+shot selected.png
+```
+
+多个脚本请依次运行，同时运行时系统截屏会超时。被其他窗口盖住的窗口不会重画。
+
+## 数据位置
+
+默认为 `~/Library/Application Support/Snipeek`，可用环境变量 `SNIPEEK_HOME` 更改。
+
+| 文件 | 内容 |
+|-|-|
+| `settings.json` | 设置 |
+| `history.db` | 截图信息和识别出的文字 |
+| `captures/` | 截图原图，最近 20 次另存整个屏幕 |
+| `pins/` | 当前的贴图 |
+
+标注和原图分开保存，因此历史记录中的标注仍可修改。
+
+## 签名
+
+没有开发者证书时使用临时签名。`scripts/bundle.sh` 固定了签名要求，使重新构建后不必再次开启权限。
