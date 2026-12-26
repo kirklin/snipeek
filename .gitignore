@@ -1,0 +1,29 @@
+# 构建产物
+/target
+
+# 编辑器
+.idea/
+.vscode/
+.zed/
+
+# 环境变量
+.env
+.env.*
+!.env.example
+
+# 签名材料
+*.p8
+*.p12
+*.pem
+*.cer
+*.provisionprofile
+
+# macOS
+.DS_Store
+
+# 本地草稿
+BRIEF.md
+NOTES.md
+TODO.md
+*.draft.md
+notes/

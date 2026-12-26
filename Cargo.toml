@@ -1,0 +1,92 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+publish = false
+
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+
+[workspace.dependencies]
+anyhow = "1.0.104"
+async-channel = "2.5"
+block2 = "0.6.2"
+chrono = "0.4.45"
+cosmic-text = "0.19.0"
+dirs = "7.0.0"
+dispatch2 = "0.3.1"
+futures = "0.3"
+gif = "0.14.2"
+global-hotkey = "0.11.0"
+gpui = { package = "gpui-pre", version = "=0.3.13" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.13", features = ["font-kit", "runtime_shaders"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+lucide-icons = "1.76.0"
+objc2 = "0.6.5"
+objc2-app-kit = "0.3.2"
+objc2-application-services = "0.3.2"
+objc2-av-foundation = { version = "0.3.2", features = ["objc2-core-media"] }
+objc2-core-foundation = "0.3.2"
+objc2-core-graphics = "0.3.2"
+objc2-core-media = "0.3.2"
+objc2-core-video = "0.3.2"
+objc2-foundation = "0.3.2"
+objc2-image-io = "0.3.2"
+objc2-screen-capture-kit = "0.3.2"
+objc2-service-management = "0.3.2"
+objc2-vision = "0.3.2"
+raw-window-handle = "0.6"
+regex = "1"
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+smallvec = "1.16.6"
+sys-locale = "0.3.2"
+snipeek-core = { path = "crates/core" }
+snipeek-platform = { path = "crates/platform" }
+snipeek-store = { path = "crates/store" }
+tiny-skia = "0.11"
+tray-icon = "0.28.0"
+unicode-segmentation = "1.13.3"
+
+[package]
+name = "snipeek"
+version = "0.1.0"
+description = "Capture, pin, measure and annotate anything on screen"
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-channel.workspace = true
+chrono.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+snipeek-core.workspace = true
+snipeek-platform.workspace = true
+snipeek-store.workspace = true
+lucide-icons.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smallvec.workspace = true
+sys-locale.workspace = true
+unicode-segmentation.workspace = true
+
+# Image work is unusably slow without optimization, even while developing.
+[profile.dev]
+debug = "line-tables-only"
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 2
+[profile.dev.package.snipeek-core]
+opt-level = 3
+[profile.release]
+lto = "thin"
+codegen-units = 1
