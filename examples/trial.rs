@@ -1,0 +1,636 @@
+//! Runs the app on a made-up screen and drives it with a script, so that it can be looked at
+//! without showing or touching what is really on the screen.
+//!
+//! `cargo run --example trial -- script.txt folder` writes the pictures asked for to `folder`.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, bail};
+use gpui::{
+    AnyWindowHandle, AppContext, AsyncApp, Context, IntoElement, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, PlatformInput, Render, ScrollDelta,
+    ScrollEvent, Styled, Task, Window, canvas, point, px,
+};
+use snipeek::app::{self, Snipeek};
+use snipeek::output::Product;
+use snipeek::overlay::{self, Mode};
+use snipeek::preferences;
+use snipeek::surface::Surface;
+use snipeek::theme::Theme;
+use snipeek::{countdown, float, gallery, long, pin, recorder, thumbnail, touch, trim};
+use snipeek_core::annotation::{Annotation, Shape, Style};
+use snipeek_core::ocr::{TextLine, Unit, split_units};
+use snipeek_core::{Bitmap, Point, Rect, render};
+use snipeek_platform::capture::{self, DisplayShot};
+use snipeek_platform::hotkeys::Conflict;
+use snipeek_platform::panel;
+use snipeek_platform::pasteboard;
+use snipeek_platform::touch::{Phase, Touch};
+use snipeek_platform::windows::WindowInfo;
+use snipeek_store::NewShot;
+
+const FRAME: Rect = Rect {
+    x: 1735.,
+    y: 120.,
+    width: 1240.,
+    height: 780.,
+};
+
+fn main() {
+    let mut arguments = std::env::args().skip(1);
+    let script = std::fs::read_to_string(arguments.next().expect("a script")).unwrap();
+    let folder = PathBuf::from(arguments.next().expect("a folder"));
+    // What the script copies must not end up on the clipboard of whoever runs it.
+    pasteboard::use_own("com.snipeek.trial");
+    gpui_platform::application().run(move |cx| {
+        app::start(cx).unwrap();
+        cx.spawn(async move |cx| {
+            for (number, line) in script.lines().enumerate() {
+                if line.trim().is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                if let Err(error) = step(line, &folder, cx).await {
+                    println!("line {}: {line}: {error:#}", number + 1);
+                    std::process::exit(1);
+                }
+            }
+            println!("done");
+            std::process::exit(0);
+        })
+        .detach();
+    });
+}
+
+/// The window the next steps are meant for.
+fn target(cx: &mut AsyncApp) -> Result<AnyWindowHandle> {
+    cx.update(|cx| {
+        let name = std::env::var("TRIAL_TARGET").unwrap_or_default();
+        let snipeek = Snipeek::get(cx);
+        let window = match name.as_str() {
+            "pin" => snipeek.pins.last().map(|(_, pin)| (*pin).into()),
+            "history" => snipeek.gallery.map(Into::into),
+            "settings" => snipeek.preferences.map(Into::into),
+            "recorder" => snipeek.recorder.map(Into::into),
+            "last" | "" => match snipeek.overlays.first() {
+                Some(overlay) if name.is_empty() => Some((*overlay).into()),
+                _ => cx.windows().last().copied(),
+            },
+            other => bail!("no such target: {other}"),
+        };
+        window.context("no window is open")
+    })
+}
+
+async fn step(line: &str, folder: &std::path::Path, cx: &mut AsyncApp) -> Result<()> {
+    let mut parts = line.split_whitespace();
+    let name = parts.next().unwrap_or_default();
+    let rest: Vec<&str> = parts.collect();
+    let number = |index: usize| -> Result<f32> {
+        Ok(rest.get(index).context("a number is missing")?.parse()?)
+    };
+    let at = || -> Result<gpui::Point<gpui::Pixels>> { Ok(point(px(number(0)?), px(number(1)?))) };
+    let modifiers = Modifiers {
+        shift: rest.contains(&"shift"),
+        platform: rest.contains(&"cmd"),
+        alt: rest.contains(&"alt"),
+        ..Default::default()
+    };
+
+    let event = match name {
+        "open" => {
+            let mode = match rest[0] {
+                "capture" => Mode::Capture,
+                "text" => Mode::Text,
+                "measure" => Mode::Measure,
+                other => bail!("no such mode: {other}"),
+            };
+            let shot = DisplayShot {
+                display_id: 1,
+                frame: FRAME,
+                image: page()?,
+            };
+            cx.update(|cx| overlay::open(mode, vec![shot], windows(), cx));
+            None
+        }
+        "pin" => {
+            let at = Point::new(FRAME.x, FRAME.y + 200.);
+            cx.update(|cx| pin::open_at(card().unwrap(), Vec::new(), at, cx));
+            None
+        }
+        // What shows after a capture, without anything being copied: `thumbnail` or, for a file
+        // that was saved, `thumbnail saved`.
+        "thumbnail" => {
+            let image = card()?;
+            let product = Product {
+                image: image.clone(),
+                marks: Vec::new(),
+                app: "Browser".into(),
+                title: "Prices".into(),
+                screen: None,
+                on_backdrop: false,
+            };
+            let file = rest.contains(&"saved").then(|| folder.join("saved.png"));
+            cx.update(|cx| thumbnail::show(product, image, file, cx));
+            None
+        }
+        // Beside the screen, as everything here, without taking the keyboard.
+        "settings" => {
+            let page = preferences::Page::ALL[number(0)? as usize];
+            cx.update(|cx| {
+                preferences::show(page, cx);
+                let window = Snipeek::get(cx).preferences.context("no settings")?;
+                window.update(cx, |_, window, cx| {
+                    let size = window.viewport_size();
+                    let (width, height) = (size.width.as_f32(), size.height.as_f32());
+                    float::place(window, Rect::new(FRAME.x, FRAME.y, width, height), cx);
+                    // A window that is covered is not drawn.
+                    let _ = panel::lower_for_typing(window, true);
+                })
+            })?;
+            None
+        }
+        // Some captures of the made-up screen, as if they had been made before.
+        "remember" => {
+            let screen = page()?;
+            let part = |x: f32, y: f32, width: f32, height: f32| {
+                screen.crop(Rect::new(x * 2., y * 2., width * 2., height * 2.))
+            };
+            let shots = [
+                (
+                    long_page()?,
+                    "Browser",
+                    "Release notes",
+                    "第 1 行，编号 0",
+                    400_000,
+                ),
+                (
+                    part(660., 120., 500., 560.)?,
+                    "Browser",
+                    "Prices",
+                    "Prices",
+                    90_000,
+                ),
+                (card()?, "", "", "", 9_000),
+                (part(84., 210., 504., 120.)?, "微信", "", "本月 128 单", 700),
+                (
+                    part(60., 60., 560., 420.)?,
+                    "Mail",
+                    "Orders",
+                    "订单已经发出",
+                    20,
+                ),
+            ];
+            let history = cx.update(|cx| Snipeek::get(cx).history.clone());
+            for (image, app, title, text, age) in shots {
+                let mut history = history.lock().unwrap();
+                let id = history.add(&NewShot {
+                    image: &image,
+                    marks: &[],
+                    app,
+                    title,
+                    screen: None,
+                    created_at: chrono::Utc::now().timestamp() - age,
+                })?;
+                // About where the text is in the smallest of them.
+                let (rect, step) = (Rect::new(41., 43., 142., 31.), 142. / text.len() as f32);
+                let units = split_units(text).into_iter().map(|(start, end)| {
+                    let (from, long) = (start as f32 * step, (end - start) as f32 * step);
+                    let rect = Rect::new(rect.x + from, rect.y, long, rect.height);
+                    Unit { start, end, rect }
+                });
+                let line = TextLine {
+                    text: text.into(),
+                    rect,
+                    units: units.collect(),
+                };
+                let lines: Vec<TextLine> = (!text.is_empty()).then_some(line).into_iter().collect();
+                history.set_lines(id, &lines)?;
+            }
+            None
+        }
+        // Beside the screen like the settings: `history`, or `history 720 420`.
+        "history" => {
+            let (width, height) = (number(0).unwrap_or(1040.), number(1).unwrap_or(680.));
+            cx.update(|cx| {
+                gallery::show(cx);
+                let window = Snipeek::get(cx).gallery.context("no history")?;
+                window.update(cx, |_, window, cx| {
+                    float::place(window, Rect::new(FRAME.x, FRAME.y, width, height), cx);
+                    // A window that is covered is not drawn.
+                    let _ = panel::lower_for_typing(window, true);
+                })
+            })?;
+            None
+        }
+        // As if another app had these keys.
+        "conflict" => {
+            cx.update(|cx| {
+                Snipeek::update(cx, |snipeek| {
+                    snipeek.settings.shortcuts = snipeek_store::default_shortcuts();
+                    let conflicts = [
+                        (snipeek_store::Command::Capture, Conflict::OtherApp),
+                        (snipeek_store::Command::Pin, Conflict::System),
+                    ];
+                    snipeek.conflicts.extend(conflicts);
+                });
+                cx.refresh_windows();
+            });
+            None
+        }
+        "theme" => {
+            let choice = match rest[0] {
+                "dark" => snipeek_store::ThemeChoice::Dark,
+                _ => snipeek_store::ThemeChoice::Light,
+            };
+            cx.update(|cx| Theme::apply(choice, cx));
+            None
+        }
+        "language" => {
+            snipeek::lang::set(match rest[0] {
+                "en" => snipeek_store::Language::English,
+                _ => snipeek_store::Language::Chinese,
+            });
+            None
+        }
+        // One finger: `finger down 10 20`. Two, and how much they spread: `fingers move 10 20 1.1`.
+        "finger" | "fingers" => {
+            let phase = match rest[0] {
+                "down" => Phase::Started,
+                "move" => Phase::Moved,
+                "up" => Phase::Ended,
+                other => bail!("no such phase: {other}"),
+            };
+            let at = Point::new(number(1)?, number(2)?);
+            let touch = match name {
+                "finger" => Touch::One { id: 1, phase, at },
+                _ => Touch::Two {
+                    phase,
+                    at,
+                    spread: number(3)?,
+                },
+            };
+            target(cx)?.update(cx, |_, window, cx| {
+                let frame = panel::frame(window).unwrap();
+                let on_screen = Point::new(frame.x + at.x, frame.y + at.y);
+                touch::dispatch(touch, on_screen, window, cx);
+            })?;
+            None
+        }
+        // A window with a long page that scrolls by itself, and a long capture of it.
+        "long" => {
+            cx.update(|cx| {
+                let page = Rect::new(500., 250., 600., 500.);
+                float::floating(page, false, cx, |_, cx| {
+                    cx.new(|cx| Page {
+                        surface: Surface::new(&long_page().unwrap()),
+                        top: 0.,
+                        _moving: cx.spawn(async move |this, cx| {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(900))
+                                .await;
+                            for _ in 0..40 {
+                                let time = Duration::from_millis(90);
+                                cx.background_executor().timer(time).await;
+                                let _ = this.update(cx, |page: &mut Page, cx| {
+                                    page.top = (page.top + 40.).min(1500.);
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                    })
+                })
+                .unwrap();
+                let display = Rect::new(0., 0., 1736., 1133.);
+                long::start(1, page, display, cx);
+            });
+            None
+        }
+        "record" => {
+            cx.update(|cx| {
+                let area = Rect::new(500., 250., 600., 500.);
+                float::floating(area, false, cx, |_, cx| {
+                    let surface = Surface::new(&long_page().unwrap());
+                    cx.new(|_| Page {
+                        surface,
+                        top: 0.,
+                        _moving: Task::ready(()),
+                    })
+                })
+                .unwrap();
+                recorder::prepare(1, area, Rect::new(0., 0., 1736., 1133.), cx);
+            });
+            None
+        }
+        // Chooses an area of the screen, as after a delayed capture: `area 100 100 400 300`.
+        "area" => {
+            let area = Rect::new(number(0)?, number(1)?, number(2)?, number(3)?);
+            cx.update(|cx| overlay::select(1, area, cx));
+            None
+        }
+        // The seconds before a delayed capture, without the capture: `countdown 2`. A second one
+        // calls the first off.
+        "countdown" => {
+            let seconds = number(0)? as u32;
+            cx.update(|cx| {
+                if countdown::cancel(cx) {
+                    println!("called off");
+                } else {
+                    countdown::start(seconds, |_| println!("counted"), cx);
+                }
+            });
+            None
+        }
+        // The window that cuts the video of a path.
+        "trim" => {
+            let video = PathBuf::from(rest[0]);
+            cx.update(|cx| trim::open(video, cx));
+            None
+        }
+        // A pinned design over a page that differs from it a little.
+        "compare" => {
+            cx.update(|cx| {
+                let area = Rect::new(700., 400., 320., 200.);
+                float::floating(area, false, cx, |_, cx| {
+                    let shapes = vec![
+                        words(24., 24., 20., "设计稿"),
+                        block(24., 80., 250., 96., 220),
+                        block(240., 26., 40., 20., 120),
+                    ];
+                    let surface = Surface::new(&paint(320., 200., 250, shapes).unwrap());
+                    cx.new(|_| Page {
+                        surface,
+                        top: 0.,
+                        _moving: Task::ready(()),
+                    })
+                })
+                .unwrap();
+                pin::open_at(card().unwrap(), Vec::new(), Point::new(700., 400.), cx);
+            });
+            None
+        }
+        "act" => {
+            let window = cx.update(|cx| Snipeek::get(cx).pins.last().map(|(_, pin)| *pin));
+            let what = rest[0].to_owned();
+            window
+                .context("no pin")?
+                .update(cx, |pin, window, cx| pin.act(&what, window, cx))?;
+            None
+        }
+        // Clicks something by its place, as seen in a picture taken before.
+        "click" => {
+            for event in ["down", "up"] {
+                Box::pin(step(&line.replace("click", event), folder, cx)).await?;
+            }
+            None
+        }
+        "run" => {
+            let command = snipeek_store::Command::from_id(rest[0]).context("no such command")?;
+            cx.update(|cx| app::run(command, cx));
+            None
+        }
+        "target" => {
+            // SAFETY: Only this thread reads it.
+            unsafe { std::env::set_var("TRIAL_TARGET", rest.first().unwrap_or(&"")) };
+            None
+        }
+        "wait" => {
+            let time = Duration::from_millis(number(0)? as u64);
+            cx.background_executor().timer(time).await;
+            None
+        }
+        // How long the real screen takes to freeze. The overlay goes away at once.
+        "speed" => {
+            for _ in 0..3 {
+                let start = std::time::Instant::now();
+                cx.update(|cx| app::run(snipeek_store::Command::Capture, cx));
+                while cx.update(|cx| Snipeek::get(cx).overlays.is_empty()) {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(2))
+                        .await;
+                }
+                println!("{} ms", start.elapsed().as_millis());
+                cx.update(overlay::close_all);
+                cx.background_executor()
+                    .timer(Duration::from_millis(400))
+                    .await;
+            }
+            None
+        }
+        "windows" => {
+            println!("{} windows", cx.update(|cx| cx.windows().len()));
+            let pins = cx.update(|cx| Snipeek::get(cx).pins.clone());
+            for (id, pin) in pins {
+                let frame = pin.update(cx, |_, window, _| {
+                    (panel::frame(window), window.viewport_size())
+                })?;
+                println!("pin {id}: {frame:?}");
+            }
+            None
+        }
+        "shot" => {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            let id = target(cx)?.update(cx, |_, window, _| panel::window_id(window))??;
+            let png = cx
+                .background_spawn(async move { capture::window(id, false)?.to_png() })
+                .await?;
+            std::fs::write(folder.join(rest[0]), png)?;
+            None
+        }
+        "type" => {
+            let text = line["type ".len()..].to_owned();
+            target(cx)?.update(cx, |_, window, cx| {
+                for letter in text.chars() {
+                    let key = Keystroke {
+                        key: letter.to_string(),
+                        key_char: Some(letter.to_string()),
+                        ..Default::default()
+                    };
+                    window.dispatch_keystroke(key, cx);
+                }
+            })?;
+            None
+        }
+        "key" => {
+            let key = Keystroke::parse(String::leak(rest[0].to_owned()))?;
+            target(cx)?.update(cx, |_, window, cx| window.dispatch_keystroke(key, cx))?;
+            None
+        }
+        "move" | "drag" => Some(PlatformInput::MouseMove(MouseMoveEvent {
+            position: at()?,
+            pressed_button: (name == "drag").then_some(MouseButton::Left),
+            modifiers,
+        })),
+        "down" => Some(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at()?,
+            modifiers,
+            click_count: if rest.contains(&"double") { 2 } else { 1 },
+            first_mouse: false,
+        })),
+        "up" => Some(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at()?,
+            modifiers,
+            click_count: 1,
+        })),
+        "scroll" => Some(PlatformInput::Scroll(ScrollEvent {
+            position: at()?,
+            delta: ScrollDelta::Lines(point(0., number(2)?)),
+            modifiers,
+            ..Default::default()
+        })),
+        "pinch" => Some(PlatformInput::Pinch(PinchEvent {
+            position: at()?,
+            delta: number(2)?,
+            ..Default::default()
+        })),
+        other => bail!("no such step: {other}"),
+    };
+    if let Some(event) = event {
+        target(cx)?.update(cx, |_, window, cx| {
+            window.dispatch_event(event, cx);
+        })?;
+    }
+    cx.background_executor()
+        .timer(Duration::from_millis(60))
+        .await;
+    Ok(())
+}
+
+struct Page {
+    surface: Surface,
+    top: f32,
+    _moving: Task<()>,
+}
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (surface, top) = (self.surface.clone(), self.top);
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                surface.paint(point(px(0.), px(-top)), 0.5, window);
+            },
+        )
+        .size_full()
+    }
+}
+
+/// 600 by 2000 points, with something different everywhere.
+fn long_page() -> Result<Bitmap> {
+    let mut shapes = Vec::new();
+    for index in 0..40 {
+        let y = index as f32 * 50. + 10.;
+        shapes.push(words(
+            24.,
+            y,
+            16.,
+            &format!("第 {} 行，编号 {}", index + 1, index * 7919 % 1000),
+        ));
+        shapes.push(block(300., y, 40. + (index * 37 % 230) as f32, 24., 200));
+    }
+    paint(600., 2000., 255, shapes)
+}
+
+fn windows() -> Vec<WindowInfo> {
+    let window = |id, app: &str, title: &str, x, y, width, height| WindowInfo {
+        id,
+        pid: 0,
+        app: app.into(),
+        title: title.into(),
+        layer: 0,
+        frame: Rect::new(FRAME.x + x, FRAME.y + y, width, height),
+    };
+    vec![
+        window(1, "Mail", "Orders", 60., 60., 560., 420.),
+        window(2, "Browser", "Prices", 660., 120., 500., 560.),
+    ]
+}
+
+fn plain(color: [u8; 4], width: f32, filled: bool) -> Style {
+    Style {
+        color,
+        width,
+        filled,
+        ..Style::default()
+    }
+}
+
+fn paint(width: f32, height: f32, back: u8, shapes: Vec<(Shape, Style)>) -> Result<Bitmap> {
+    let scale = 2.;
+    let (columns, rows) = ((width * scale) as u32, (height * scale) as u32);
+    let pixels = [back, back, back, 255].repeat((columns * rows) as usize);
+    let marks: Vec<Annotation> = shapes
+        .into_iter()
+        .enumerate()
+        .map(|(id, (shape, style))| Annotation {
+            id: id as u64,
+            shape,
+            style,
+        })
+        .collect();
+    render::flatten(&Bitmap::new(columns, rows, scale, pixels)?, &marks)
+}
+
+fn block(x: f32, y: f32, width: f32, height: f32, gray: u8) -> (Shape, Style) {
+    let rect = Rect::new(x * 2., y * 2., width * 2., height * 2.);
+    (
+        Shape::Rectangle { rect, radius: 16. },
+        plain([gray, gray, gray, 255], 0., true),
+    )
+}
+
+fn words(x: f32, y: f32, size: f32, text: &str) -> (Shape, Style) {
+    let at = Point::new(x * 2., y * 2.);
+    let shape = Shape::Text {
+        at,
+        text: text.into(),
+        size: size * 2.,
+        background: false,
+    };
+    (shape, plain([38, 38, 42, 255], 0., false))
+}
+
+fn page() -> Result<Bitmap> {
+    paint(
+        FRAME.width,
+        FRAME.height,
+        205,
+        vec![
+            block(60., 60., 560., 420., 255),
+            words(84., 84., 20., "订单已经发出"),
+            words(84., 130., 14., "收件人电话 13812345678，请在周五前送到。"),
+            words(
+                84.,
+                158.,
+                14.,
+                "Questions? Write to hello@example.com today.",
+            ),
+            block(84., 210., 240., 120., 236),
+            block(348., 210., 240., 120., 236),
+            words(104., 230., 14., "本月 128 单"),
+            words(368., 230., 14., "退回 3 单"),
+            block(660., 120., 500., 560., 250),
+            words(690., 150., 24., "Prices"),
+            words(690., 200., 14., "Everything you need to get started."),
+            block(690., 250., 440., 80., 230),
+            block(690., 346., 440., 80., 230),
+            block(690., 442., 440., 80., 230),
+        ],
+    )
+}
+
+fn card() -> Result<Bitmap> {
+    paint(
+        320.,
+        200.,
+        250,
+        vec![
+            words(24., 24., 20., "设计稿"),
+            block(24., 80., 272., 96., 220),
+        ],
+    )
+}
