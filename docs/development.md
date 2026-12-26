@@ -19,6 +19,7 @@ cargo run -- --run capture     # 运行后立即截图
 cargo test --workspace         # 测试
 cargo clippy --workspace --all-targets
 ./scripts/bundle.sh            # 生成 target/Snipeek.app
+./scripts/release.sh           # 生成安装包 target/Snipeek-<版本>.zip
 ./scripts/icon.sh              # 重新生成图标
 ```
 
@@ -59,3 +60,7 @@ shot selected.png
 ## 签名
 
 没有开发者证书时使用临时签名。`scripts/bundle.sh` 固定了签名要求，使重新构建后不必再次开启权限。
+
+## 第三方许可
+
+打包时，`scripts/licenses.py` 会把用到的第三方代码和许可证写入 `Snipeek.app/Contents/Resources/Licenses.txt`。没有写明许可证的依赖会使打包失败。
