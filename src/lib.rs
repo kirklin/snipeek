@@ -4,6 +4,7 @@ pub mod app;
 pub mod countdown;
 pub mod editor;
 pub mod float;
+pub mod fonts;
 pub mod gallery;
 pub mod lang;
 pub mod logo;

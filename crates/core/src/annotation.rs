@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::text::{self, Font};
 use crate::{Point, Rect};
 
 pub type Color = [u8; 4];
@@ -52,6 +53,8 @@ pub struct Look {
     pub dash: Dash,
     #[serde(default)]
     pub double: bool,
+    #[serde(default, skip_serializing_if = "Font::is_usual")]
+    pub font: Font,
 }
 
 /// What a mark looks like and where it is, in image pixels.
@@ -89,6 +92,8 @@ pub enum Shape {
         text: String,
         size: f32,
         background: bool,
+        #[serde(default, skip_serializing_if = "Font::is_usual")]
+        font: Font,
     },
     Step {
         at: Point,
@@ -279,8 +284,14 @@ impl Annotation {
                 around(&curve(*from, *to, *bend))
             }
             Shape::Pen { points } | Shape::Highlighter { points } => around(points),
-            Shape::Text { at, text, size, .. } => {
-                let (width, height) = crate::text::measure(text, *size);
+            Shape::Text {
+                at,
+                text,
+                size,
+                font,
+                ..
+            } => {
+                let (width, height) = text::measure(text, *size, *font);
                 Rect::new(at.x, at.y, width, height)
             }
             Shape::Step { at, size, .. } => grow(&Rect::new(at.x, at.y, 0., 0.), size / 2.),
@@ -303,8 +314,19 @@ impl Annotation {
             Shape::Pen { points } => grow(&around(points), half),
             Shape::Highlighter { points } => grow(&around(points), self.style.width * 2.5 + 1.),
             Shape::Text {
-                size, background, ..
-            } => grow(&self.frame(), if *background { size * 0.35 } else { 2. }),
+                at,
+                text,
+                size,
+                background,
+                font,
+            } => {
+                let lines = grow(&self.frame(), if *background { size * 0.35 } else { 2. });
+                let ink = text::ink(text, *size, *font);
+                ink.map_or(lines, |ink| {
+                    let ink = Rect::new(at.x + ink.x, at.y + ink.y, ink.width, ink.height);
+                    union(&lines, &grow(&ink, 1.))
+                })
+            }
             Shape::Step { .. } => grow(&self.frame(), 1.),
             Shape::Magnifier {
                 source,

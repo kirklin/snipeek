@@ -12,6 +12,7 @@ use objc2_vision::{
 };
 use snipeek_core::annotation::{Annotation, Shape, Style};
 use snipeek_core::ocr::{TextLine, Unit, join, split_units, tiles};
+use snipeek_core::text::Font;
 use snipeek_core::{Bitmap, Point, Rect, render};
 
 use crate::capture::cg_image;
@@ -66,6 +67,7 @@ fn sample(width: u32, height: u32, size: f32, text: &str) -> Result<Bitmap> {
                 text: text.repeat((row % 4 + 1) as usize),
                 size,
                 background: false,
+                font: Font::default(),
             },
             style,
         })

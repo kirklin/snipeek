@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use snipeek_core::annotation::{Color, Look};
 use snipeek_core::backdrop::Backdrop;
 use snipeek_core::color::ColorFormat;
+use snipeek_core::text::Font;
 
 /// What can be started with a shortcut or from the menu bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -157,6 +158,8 @@ pub struct Settings {
     pub looks: BTreeMap<String, Look>,
     /// Colors that were mixed or picked, the latest first.
     pub colors: Vec<Color>,
+    /// The fonts that texts were written in, the latest first.
+    pub fonts: Vec<Font>,
 }
 
 /// How files are named until another way is chosen.
@@ -204,6 +207,7 @@ impl Default for Settings {
             backdrop: Backdrop::default(),
             looks: BTreeMap::new(),
             colors: Vec::new(),
+            fonts: Vec::new(),
         }
     }
 }
@@ -258,7 +262,9 @@ mod tests {
             filled: true,
             dash: Default::default(),
             double: false,
+            font: Font::named("Georgia"),
         };
+        settings.fonts.push(look.font);
         settings.looks.insert("arrow".into(), look);
         settings.save(&folder.0).unwrap();
         assert_eq!(Settings::load(&folder.0), settings);

@@ -4,9 +4,10 @@ use anyhow::Result;
 
 use crate::annotation::{Annotation, Shape, Style};
 use crate::color::Rgb;
+use crate::text::Font;
 use crate::{Bitmap, Point, render, text};
 
-const FONT: f32 = 14.;
+const SIZE: f32 = 14.;
 const WIDEST: f32 = 560.;
 const PADDING: f32 = 16.;
 /// Longer texts are cut: a pin is a note, not a document.
@@ -20,8 +21,8 @@ pub fn from_text(content: &str, scale: f32) -> Result<Bitmap> {
         .chars()
         .take(MOST_LETTERS)
         .collect();
-    let content = text::wrap(&content, FONT * scale, WIDEST * scale);
-    let (width, height) = text::measure(&content, FONT * scale);
+    let content = text::wrap(&content, SIZE * scale, Font::default(), WIDEST * scale);
+    let (width, height) = text::measure(&content, SIZE * scale, Font::default());
     let padding = PADDING * scale;
     let (width, height) = (width + padding * 2., height + padding * 2.);
     card(
@@ -55,8 +56,9 @@ fn card(
     let shape = Shape::Text {
         at,
         text: content.into(),
-        size: FONT * scale,
+        size: SIZE * scale,
         background: false,
+        font: Font::default(),
     };
     let style = Style {
         color: ink,

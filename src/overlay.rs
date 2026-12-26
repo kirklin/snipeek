@@ -518,7 +518,7 @@ impl Overlay {
     }
 
     fn open_sizing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor.close_palette(cx);
+        self.editor.close_panels(cx);
         self.menu = false;
         let mut field =
             |is_width: bool| {
@@ -1415,7 +1415,7 @@ impl Overlay {
                         .chosen(self.menu)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.close_sizing(window, cx);
-                            this.editor.close_palette(cx);
+                            this.editor.close_panels(cx);
                             this.menu = !this.menu;
                             cx.notify();
                         })),
@@ -1445,7 +1445,7 @@ impl Overlay {
             (self.frame.width - area.right()).clamp(8., (self.frame.width - width - 8.).max(8.));
         let panel = match self.menu {
             true => Some(self.menu_height(roomy)),
-            false => toolbar::palette_height(&self.editor, roomy, cx),
+            false => toolbar::panel_height(&self.editor, roomy, cx),
         };
         let mut stand = Stand {
             left: self.frame.width - right - width,
@@ -1465,7 +1465,7 @@ impl Overlay {
             return [Some(bar), None, None];
         }
         let bar = stand.bar(bar);
-        let (looks, palette) = toolbar::around(&self.editor, &host, &stand, roomy, cx);
+        let (looks, panel) = toolbar::around(&self.editor, &host, &stand, roomy, cx);
         let menu = self.menu.then(|| {
             let index = toolbar::BUTTONS.0 + 1;
             let middle = stand.left + toolbar::middle_of(index, toolbar::BUTTONS.1 + 1, roomy);
@@ -1473,7 +1473,7 @@ impl Overlay {
                 .panel(middle, MENU, looks.is_some(), roomy)
                 .child(self.menu(cx))
         });
-        [Some(bar), looks, menu.or(palette)]
+        [Some(bar), looks, menu.or(panel)]
     }
 
     /// What most captures are for, so it stands out from the rest.
@@ -1963,7 +1963,8 @@ impl Render for Overlay {
         let roomy = touch::is_roomy(window);
         let theme = Theme::get(cx);
         let (zoom, whole) = (self.zoom(), self.whole());
-        if self.lowered != self.editor.is_typing() {
+        // An input method shows its candidates in a window of its own, which has to be on top.
+        if self.lowered != (self.editor.is_typing() || self.editor.fonts().is_some()) {
             self.lowered = !self.lowered;
             let _ = panel::lower_for_typing(window, self.lowered);
         }

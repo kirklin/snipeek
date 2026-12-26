@@ -21,6 +21,7 @@ use snipeek::theme::Theme;
 use snipeek::{countdown, float, gallery, long, pin, recorder, thumbnail, touch, trim};
 use snipeek_core::annotation::{Annotation, Shape, Style};
 use snipeek_core::ocr::{TextLine, Unit, split_units};
+use snipeek_core::text::Font;
 use snipeek_core::{Bitmap, Point, Rect, render};
 use snipeek_platform::capture::{self, DisplayShot};
 use snipeek_platform::hotkeys::Conflict;
@@ -590,6 +591,7 @@ fn words(x: f32, y: f32, size: f32, text: &str) -> (Shape, Style) {
         text: text.into(),
         size: size * 2.,
         background: false,
+        font: Font::default(),
     };
     (shape, plain([38, 38, 42, 255], 0., false))
 }

@@ -7,7 +7,8 @@ use tiny_skia::{
 };
 
 use crate::annotation::{Annotation, Color, Dash, Shape, Style, curve, grow};
-use crate::{Bitmap, Point, Rect, text};
+use crate::text::{self, Font};
+use crate::{Bitmap, Point, Rect};
 
 /// How dark it gets outside the spotlights, from 0 to 255.
 pub const SPOTLIGHT_SHADE: u8 = 140;
@@ -73,9 +74,10 @@ pub fn sprite(base: &Bitmap, item: &Annotation) -> Option<Sprite> {
             text,
             size,
             background,
+            font,
         } => {
             let ink = if *background {
-                let (width, height) = text::measure(text, *size);
+                let (width, height) = text::measure(text, *size, *font);
                 let plate = grow(&Rect::new(origin.x, origin.y, width, height), size * 0.3);
                 let path = rounded(&plate, size * 0.25)?;
                 target.fill_path(&path, &paint(style.color), FillRule::Winding, at, None);
@@ -87,8 +89,8 @@ pub fn sprite(base: &Bitmap, item: &Annotation) -> Option<Sprite> {
                 &mut target,
                 text,
                 *size,
-                origin.x - area.x,
-                origin.y - area.y,
+                *font,
+                (origin.x - area.x, origin.y - area.y),
                 ink,
             );
         }
@@ -101,12 +103,13 @@ pub fn sprite(base: &Bitmap, item: &Annotation) -> Option<Sprite> {
             target.fill_path(&circle, &paint(style.color), FillRule::Winding, at, None);
             let label = number.to_string();
             let font = size * if label.len() > 2 { 0.42 } else { 0.56 };
-            let (width, height) = text::measure(&label, font);
+            let (width, height) = text::measure(&label, font, Font::default());
             let (x, y) = (
                 center.x - width / 2. - area.x,
                 center.y - height / 2. - area.y,
             );
-            text::draw(&mut target, &label, font, x, y, readable_on(style.color));
+            let ink = readable_on(style.color);
+            text::draw(&mut target, &label, font, Font::default(), (x, y), ink);
         }
         Shape::Mosaic { block, .. } => mosaic(&mut target, base, &area, *block),
         Shape::Blur { radius, .. } => blur(&mut target, base, &area, *radius),
@@ -718,6 +721,7 @@ mod tests {
                 text: "Snipeek 贴图".into(),
                 size: 18.,
                 background: true,
+                font: Font::default(),
             },
             Shape::Step {
                 at: a,

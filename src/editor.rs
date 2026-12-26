@@ -11,10 +11,12 @@ use gpui::{
 use snipeek_core::annotation::{Annotation, Color, Document, Handle, Look, Order, Shape, Style};
 use snipeek_core::color::ColorFormat;
 use snipeek_core::snap::{Guide, snap};
-use snipeek_core::{Bitmap, Rect, render, text};
+use snipeek_core::text::{self, Font};
+use snipeek_core::{Bitmap, Rect, render};
 use snipeek_store::Settings;
 
 use crate::app::Snipeek;
+use crate::fonts::{self, Fonts, FontsEvent};
 use crate::palette::{KEPT, Palette, PaletteEvent};
 use crate::surface::{Surface, place};
 use crate::text_input::{TextEvent, TextInput};
@@ -79,6 +81,13 @@ struct Mixing {
     _events: Subscription,
 }
 
+struct Choosing {
+    fonts: Entity<Fonts>,
+    /// The font there was before.
+    from: Font,
+    _events: Subscription,
+}
+
 pub struct Editor {
     pub base: Bitmap,
     pub document: Document,
@@ -95,6 +104,7 @@ pub struct Editor {
     reach: f32,
     typing: Option<Typing>,
     mixing: Option<Mixing>,
+    choosing: Option<Choosing>,
     /// Whether the next click takes a color from the picture.
     picking_color: bool,
     /// Whether a look is on its way, and the marks as they were are already kept.
@@ -123,7 +133,7 @@ pub struct Picture {
     handles: Vec<At>,
     guides: Vec<Guide>,
     picking: Option<Rect>,
-    typing: Option<(Entity<TextInput>, At, f32)>,
+    typing: Option<(Entity<TextInput>, At, f32, Font)>,
 }
 
 impl Editor {
@@ -142,6 +152,7 @@ impl Editor {
             reach: 0.,
             typing: None,
             mixing: None,
+            choosing: None,
             picking_color: false,
             adjusting: false,
             pointer: At::default(),
@@ -155,8 +166,8 @@ impl Editor {
     }
 
     pub fn remove_chosen<H: EditorHost>(&mut self, cx: &mut Context<H>) {
+        self.close_panels(cx);
         self.document.remove(&std::mem::take(&mut self.chosen));
-        self.close_palette(cx);
         cx.notify();
     }
 
@@ -173,6 +184,7 @@ impl Editor {
 
     /// Takes back the last step, or the last one taken back.
     pub fn step_back<H: EditorHost>(&mut self, redo: bool, cx: &mut Context<H>) {
+        self.close_fonts(cx);
         self.chosen.clear();
         if redo {
             self.document.redo()
@@ -234,8 +246,8 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<H>,
     ) {
+        self.close_panels(cx);
         self.finish_typing(window, cx);
-        self.close_palette(cx);
         self.picking_color = false;
         self.chosen.clear();
         self.tool = tool;
@@ -253,7 +265,10 @@ impl Editor {
         };
         self.looks.insert(tool, look);
         if !self.adjusting {
-            self.document.checkpoint();
+            // What happens to a text while it is typed is one step with the typing.
+            if self.typing.is_none() {
+                self.document.checkpoint();
+            }
             self.adjusting = true;
         }
         let scale = self.base.scale;
@@ -264,13 +279,21 @@ impl Editor {
             });
         }
         if done {
-            self.adjusting = false;
-            self.document.forget_unchanged();
-            Snipeek::update_settings(cx, |settings| {
-                settings.looks.insert(tool.id().into(), look);
-            });
+            self.settle(tool, cx);
         }
         cx.notify();
+    }
+
+    /// Ends a change of the look, which is kept for the next time.
+    fn settle<H: EditorHost>(&mut self, tool: Tool, cx: &mut Context<H>) {
+        self.adjusting = false;
+        if self.typing.is_none() {
+            self.document.forget_unchanged();
+        }
+        let look = self.look(tool);
+        Snipeek::update_settings(cx, |settings| {
+            settings.looks.insert(tool.id().into(), look);
+        });
     }
 
     /// Makes what is drawn next, or is chosen, larger or smaller.
@@ -291,9 +314,10 @@ impl Editor {
 
     pub fn toggle_palette<H: EditorHost>(&mut self, window: &mut Window, cx: &mut Context<H>) {
         if self.mixing.is_some() {
-            self.close_palette(cx);
+            self.close_panels(cx);
             return;
         }
+        self.close_panels(cx);
         let Some((tool, look)) = self.at_hand().filter(|(tool, _)| tool.has_color()) else {
             return;
         };
@@ -328,7 +352,36 @@ impl Editor {
         }
     }
 
-    pub fn close_palette<H: EditorHost>(&mut self, cx: &mut Context<H>) {
+    /// The panel in which a font is chosen, while it is open.
+    pub fn fonts(&self) -> Option<&Entity<Fonts>> {
+        self.choosing.as_ref().map(|choosing| &choosing.fonts)
+    }
+
+    /// Closes the fonts and keeps the one that was come to.
+    fn close_fonts<H: EditorHost>(&mut self, cx: &mut Context<H>) {
+        let Some(choosing) = self.choosing.take() else {
+            return;
+        };
+        if self.adjusting {
+            self.settle(Tool::Text, cx);
+        }
+        let font = self.look(Tool::Text).font;
+        if font != choosing.from && !font.is_usual() {
+            Snipeek::update_settings(cx, |settings| {
+                settings.fonts.retain(|other| *other != font);
+                settings.fonts.insert(0, font);
+                settings.fonts.truncate(fonts::KEPT);
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn close_panels<H: EditorHost>(&mut self, cx: &mut Context<H>) {
+        self.close_fonts(cx);
+        self.close_palette(cx);
+    }
+
+    fn close_palette<H: EditorHost>(&mut self, cx: &mut Context<H>) {
         if let Some(mixing) = self.mixing.take() {
             if let Some(color) = mixing.color {
                 keep_color(color, cx);
@@ -390,7 +443,7 @@ impl Editor {
             self.take_color(at, cx);
             return true;
         }
-        self.close_palette(cx);
+        self.close_panels(cx);
         let (reach, grip) = match self.by_finger {
             true => (8. / zoom, 22. / zoom),
             false => (5. / zoom, 8. / zoom),
@@ -403,12 +456,17 @@ impl Editor {
                     at: origin,
                     text,
                     size,
+                    font,
                     ..
                 } = &item.shape
                 && item.hit(at, reach)
             {
-                let index = text::index_at(text, *size, at.x - origin.x, at.y - origin.y);
+                let (x, y) = (at.x - origin.x, at.y - origin.y);
+                let index = text::index_at(text, *size, *font, x, y);
                 input.update(cx, |input, cx| input.put_caret(index, false, cx));
+                // The click would give the keyboard to the picture.
+                window.focus(&input.focus_handle(cx), cx);
+                window.prevent_default();
                 return true;
             }
             self.finish_typing(window, cx);
@@ -563,6 +621,7 @@ impl Editor {
                 text: String::new(),
                 size,
                 background: false,
+                font: Font::default(),
             },
             Tool::Step => Shape::Step {
                 at,
@@ -843,8 +902,8 @@ impl Editor {
             // One thing after the other, the last one first.
             if self.picking_color {
                 self.picking_color = false;
-            } else if self.mixing.is_some() {
-                self.close_palette(cx);
+            } else if self.mixing.is_some() || self.choosing.is_some() {
+                self.close_panels(cx);
             } else if has_chosen {
                 self.chosen.clear();
             } else if self.tool.is_some() {
@@ -1050,7 +1109,9 @@ impl Editor {
             self.typing
                 .as_ref()
                 .and_then(|typing| match &self.document.get(typing.id)?.shape {
-                    Shape::Text { at, size, .. } => Some((typing.input.clone(), *at, *size)),
+                    Shape::Text { at, size, font, .. } => {
+                        Some((typing.input.clone(), *at, *size, *font))
+                    }
                     _ => None,
                 });
         Picture {
@@ -1155,8 +1216,8 @@ impl Picture {
             }
             self.over.iter().for_each(|part| layer(part, window));
         });
-        if let Some((input, at, size)) = self.typing {
-            paint_typing(&input, at, size, origin, zoom, window, cx);
+        if let Some((input, at, size, font)) = self.typing {
+            paint_typing(&input, at, (size, font), origin, zoom, window, cx);
             return;
         }
         for frame in &self.frames {
@@ -1191,7 +1252,7 @@ impl Picture {
 fn paint_typing(
     input: &Entity<TextInput>,
     at: At,
-    font: f32,
+    (size, font): (f32, Font),
     origin: Point<Pixels>,
     zoom: f32,
     window: &mut Window,
@@ -1200,9 +1261,9 @@ fn paint_typing(
     let state = input.read(cx);
     let (content, head) = (state.text().to_owned(), state.head());
     let (selection, marked) = (state.selection(), state.marked());
-    let line = font * text::LINE_HEIGHT;
+    let line = size * text::LINE_HEIGHT;
     let spot = |index: usize| {
-        let (x, y) = text::caret(&content, font, index);
+        let (x, y) = text::caret(&content, size, font, index);
         (at.x + x, at.y + y)
     };
     // One stretch for each line a range runs through.
@@ -1227,13 +1288,13 @@ fn paint_typing(
             let bounds = place(&part, origin, zoom);
             let under = Bounds::new(
                 point(bounds.left(), bounds.bottom() - px(2.)),
-                size(bounds.size.width, px(1.)),
+                gpui::size(bounds.size.width, px(1.)),
             );
             window.paint_quad(fill(under, rgba(0x2563ebff)));
         }
     }
-    let (width, height) = text::measure(&content, font);
-    let box_ = Rect::new(at.x, at.y, width.max(font * 0.5), height);
+    let (width, height) = text::measure(&content, size, font);
+    let box_ = Rect::new(at.x, at.y, width.max(size * 0.5), height);
     let mut around = place(&box_, origin, zoom);
     around.origin.x -= px(5.);
     around.size.width += px(10.);
@@ -1278,6 +1339,50 @@ fn paint_handle(at: Point<Pixels>, window: &mut Window) {
         rgba(0x18181bff),
         BorderStyle::Solid,
     ));
+}
+
+/// Opens the fonts for the text at hand, or closes them.
+pub fn toggle_fonts<H: EditorHost>(host: &mut H, window: &mut Window, cx: &mut Context<H>) {
+    let editor = host.editor();
+    let is_open = editor.choosing.is_some();
+    editor.close_panels(cx);
+    if is_open {
+        give_keyboard_back(host, window, cx);
+        return;
+    }
+    let Some((_, look)) = editor.at_hand().filter(|(tool, _)| tool.has_font()) else {
+        return;
+    };
+    let kept = Snipeek::get(cx).settings.fonts.clone();
+    let fonts = cx.new(|cx| Fonts::new(look.font, kept, cx));
+    let events = cx.subscribe_in(&fonts, window, |host, _, event, window, cx| {
+        let editor = host.editor();
+        // It stays open and may go on to the next, so all of that is one step to undo.
+        if let FontsEvent::Changed(font, _) = *event
+            && let Some((_, look)) = editor.at_hand()
+        {
+            editor.set_look(Look { font, ..look }, false, cx);
+        }
+        if !matches!(event, FontsEvent::Changed(_, false)) {
+            editor.close_fonts(cx);
+            give_keyboard_back(host, window, cx);
+        }
+    });
+    window.focus(&fonts.focus_handle(cx), cx);
+    host.editor().choosing = Some(Choosing {
+        fonts,
+        from: look.font,
+        _events: events,
+    });
+    cx.notify();
+}
+
+/// Lets the keyboard go on with the text that is typed, or else with the picture.
+fn give_keyboard_back<H: EditorHost>(host: &mut H, window: &mut Window, cx: &mut Context<H>) {
+    let typing = host.editor().typing.as_ref();
+    let focus = typing.map(|typing| typing.input.focus_handle(cx));
+    let focus = focus.unwrap_or_else(|| host.focus());
+    window.focus(&focus, cx);
 }
 
 /// Puts a color in front of those that were mixed before, unless it is always at hand.

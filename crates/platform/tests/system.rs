@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use snipeek_core::annotation::{Annotation, Shape, Style};
+use snipeek_core::text::Font;
 use snipeek_core::{Bitmap, Point, Rect, ocr, render};
 use snipeek_platform::{capture, color, record, video};
 
@@ -24,6 +25,7 @@ fn page(lines: &[&str]) -> Bitmap {
                 text: (*text).into(),
                 size: 40.,
                 background: false,
+                font: Font::default(),
             };
             Annotation {
                 id: index as u64,
@@ -84,6 +86,7 @@ fn small_text_on_a_full_screen_is_read_right() {
                 text: text.into(),
                 size: 18.,
                 background: false,
+                font: Font::default(),
             },
             style,
         })

@@ -2,15 +2,16 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, Div, Entity, Hsla, IntoElement, ParentElement, PathBuilder, Rgba,
-    Styled, Window, canvas, div, point, prelude::*, px,
+    Stateful, Styled, Window, canvas, div, point, prelude::*, px,
 };
 use snipeek_core::annotation::{Color, Dash, Look, Order};
 
-use crate::editor::{Editor, EditorHost};
+use crate::editor::{self, Editor, EditorHost};
+use crate::fonts::{self, Fonts};
 use crate::lang::tr;
 use crate::palette::Palette;
 use crate::scrub::scrub;
-use crate::theme::Theme;
+use crate::theme::{RADIUS, Theme};
 use crate::tool::{COLORS, GROUPS, Tool};
 use crate::touch;
 use crate::ui::{
@@ -23,6 +24,8 @@ pub const BUTTONS: (usize, usize) = (GROUPS.len() + 2, 1);
 /// How long the way of the grip is that sets a size.
 const SLIDER: f32 = 80.;
 const NUMBER: f32 = 26.;
+/// How wide the button with the name of a font is.
+const FONT: f32 = 96.;
 /// The room between two rows.
 const BETWEEN: f32 = 4.;
 
@@ -100,15 +103,16 @@ pub fn tools<H: EditorHost>(editor: &Editor, host: &Entity<H>, cx: &App) -> Div 
             .child(button)
             .when(group.len() > 1, |place| place.child(corner(color)))
     };
-    let step = |id: &'static str, icon: IconName, hint, keys: &'static str, enabled: bool, redo: bool| {
-        let host = host.clone();
-        IconButton::new(id, icon, hint)
-            .keys(keys)
-            .disabled(!enabled)
-            .on_click(move |_, _, cx| {
-                host.update(cx, |host, cx| host.editor().step_back(redo, cx));
-            })
-    };
+    let step =
+        |id: &'static str, icon: IconName, hint, keys: &'static str, enabled: bool, redo: bool| {
+            let host = host.clone();
+            IconButton::new(id, icon, hint)
+                .keys(keys)
+                .disabled(!enabled)
+                .on_click(move |_, _, cx| {
+                    host.update(cx, |host, cx| host.editor().step_back(redo, cx));
+                })
+        };
     div()
         .flex()
         .items_center()
@@ -164,8 +168,8 @@ pub fn middle_of(index: usize, dividers: usize, roomy: bool) -> f32 {
 pub struct Looks {
     pub row: Div,
     pub width: f32,
-    /// Where in the row the button is that opens the palette.
-    pub palette: f32,
+    /// Where in the row the button is whose panel is open.
+    pub panel: f32,
 }
 
 /// A row that knows how wide it is.
@@ -189,9 +193,15 @@ impl Row {
 
 /// The widest the second row gets.
 pub fn looks_width(roomy: bool) -> f32 {
-    let (buttons, dividers) = (2 + COLORS.len() + 1 + 2 + 4, 4);
-    let pieces = (buttons + dividers + 1) as f32;
-    small_side(roomy) * buttons as f32 + 9. * dividers as f32 + SLIDER + NUMBER + pieces * 2. + 16.
+    let width = |buttons: usize, dividers: usize, rest: f32| {
+        let pieces = (buttons + dividers + 2) as f32;
+        let buttons = small_side(roomy) * buttons as f32;
+        buttons + 9. * dividers as f32 + SLIDER + NUMBER + rest + pieces * 2. + 16.
+    };
+    let (colors, acts) = (COLORS.len() + 1, 4);
+    let arrow = width(2 + colors + 2 + acts, 4, 0.);
+    let text = width(colors + 1 + acts, 4, FONT);
+    arrow.max(text)
 }
 
 /// What can be set for the current tool, or nothing when there is nothing to set.
@@ -232,11 +242,23 @@ pub fn looks<H: EditorHost>(editor: &Editor, host: &Entity<H>, cx: &App) -> Opti
             row.add(button, side);
         }
     }
+    let mut panel = 0.;
+    if tool.has_font() && alike {
+        row.divide(cx);
+        let host = host.clone();
+        let is_open = editor.fonts().is_some();
+        let button = font_button(look, is_open, cx).on_click(move |_, window, cx| {
+            host.update(cx, |host, cx| editor::toggle_fonts(host, window, cx));
+        });
+        row.add(button, FONT);
+        if is_open {
+            panel = row.width - 4. - FONT / 2.;
+        }
+    }
     if tool.sizes().is_some() && alike {
         row.divide(cx);
         row.add(slider(tool, look, host, cx), SLIDER + NUMBER);
     }
-    let mut palette = 0.;
     if tool.has_color() {
         row.divide(cx);
         let same = |color: Color| color[..3] == look.color[..3];
@@ -251,7 +273,6 @@ pub fn looks<H: EditorHost>(editor: &Editor, host: &Entity<H>, cx: &App) -> Opti
                 .on_click(set(new));
             row.add(button, side);
         }
-        palette = row.width - 4. + 2. + side / 2.;
         let own = !COLORS.into_iter().any(same);
         let picture = match own {
             true => swatch(look.color, true, cx).into_any_element(),
@@ -270,6 +291,9 @@ pub fn looks<H: EditorHost>(editor: &Editor, host: &Entity<H>, cx: &App) -> Opti
             host.update(cx, |host, cx| host.editor().toggle_palette(window, cx));
         });
         row.add(button, side);
+        if editor.palette().is_some() {
+            panel = row.width - 4. - side / 2.;
+        }
     }
     let lines = alike && tool.has_dash();
     let heads = alike && tool.has_two_heads();
@@ -362,9 +386,38 @@ pub fn looks<H: EditorHost>(editor: &Editor, host: &Entity<H>, cx: &App) -> Opti
     }
     Some(Looks {
         width: row.width,
-        palette,
+        panel,
         row: div().flex().items_center().gap(px(2.)).children(row.pieces),
     })
+}
+
+/// The name of the font of a text, which opens all of them.
+fn font_button(look: Look, is_open: bool, cx: &App) -> Stateful<Div> {
+    let theme = Theme::get(cx);
+    div()
+        .id("font")
+        .w(px(FONT))
+        .h(px(small_side(touch::now_roomy())))
+        .pl(px(8.))
+        .pr(px(5.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .rounded(px(RADIUS - 2.))
+        .text_size(px(12.))
+        .when(is_open, |button| button.bg(theme.track))
+        .hover(|style| style.bg(theme.hover))
+        .active(|style| style.bg(theme.line))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(fonts::name_of(look.font)),
+        )
+        .child(icon(IconName::ChevronDown, 12.).text_color(theme.muted))
+        .tooltip(|_, cx| hint_view(tr("字体", "Font").into(), "".into(), cx))
 }
 
 /// Sets the size of a tool. Small sizes, where a little matters, get more of the way.
@@ -555,7 +608,7 @@ pub fn is_panel_above(
     }
 }
 
-/// The second row and the palette of an editor, on their places around the toolbar.
+/// The second row and the open panel of an editor, on their places around the toolbar.
 pub fn around<H: EditorHost>(
     editor: &Editor,
     host: &Entity<H>,
@@ -571,14 +624,14 @@ pub fn around<H: EditorHost>(
         .and_then(|tool| GROUPS.into_iter().position(|group| group.contains(&tool)));
     let middle = middle_of(current.unwrap_or(0), 0, roomy);
     let (place, left) = stand.second(&looks, middle, roomy);
-    let palette = editor.palette().map(|palette| {
-        let middle = left + looks.palette;
-        stand
-            .panel(middle, Palette::width(), true, roomy)
-            .child(palette.clone())
-    });
+    let middle = left + looks.panel;
+    let panel = |width: f32| stand.panel(middle, width, true, roomy);
+    let palette = editor.palette();
+    let palette = palette.map(|palette| panel(Palette::width()).child(palette.clone()));
+    let fonts = editor.fonts();
+    let fonts = fonts.map(|fonts| panel(Fonts::width()).child(fonts.clone()));
     let row = place.child(ui::panel(cx).p(px(3.)).child(looks.row));
-    (Some(row), palette)
+    (Some(row), palette.or(fonts))
 }
 
 pub fn rgb_of([red, green, blue, alpha]: Color) -> Rgba {
@@ -591,10 +644,11 @@ pub fn rgb_of([red, green, blue, alpha]: Color) -> Rgba {
     }
 }
 
-/// How high the palette of an editor is while it is open.
-pub fn palette_height(editor: &Editor, roomy: bool, cx: &App) -> Option<f32> {
-    let palette = editor.palette()?.read(cx);
-    Some(palette.height(roomy))
+/// How high the panel of an editor is that is open.
+pub fn panel_height(editor: &Editor, roomy: bool, cx: &App) -> Option<f32> {
+    let palette = editor.palette();
+    let palette = palette.map(|palette| palette.read(cx).height(roomy));
+    palette.or_else(|| editor.fonts().map(|_| Fonts::height(roomy)))
 }
 
 #[cfg(test)]
@@ -626,7 +680,7 @@ mod tests {
             let looks = Looks {
                 row: div(),
                 width,
-                palette: 0.,
+                panel: 0.,
             };
             stand.second(&looks, middle, false).1
         };

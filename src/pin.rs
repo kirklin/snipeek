@@ -82,8 +82,8 @@ struct Compare {
 /// The toolbar of a pin, which is a window of its own as pins can be tiny.
 struct Tools {
     pin: gpui::Entity<Pin>,
-    /// How high the palette is that the window has room for.
-    palette: Option<f32>,
+    /// How high the panel is that the window has room for.
+    panel: Option<f32>,
     _changes: gpui::Subscription,
 }
 
@@ -359,9 +359,9 @@ impl Pin {
             cx.defer(move |cx| {
                 let _ = tools.update(cx, |tools, window, cx| {
                     let roomy = touch::is_roomy(window);
-                    let palette = toolbar::palette_height(&this.read(cx).editor, roomy, cx);
-                    let (frame, _) = tools_place(&pin, roomy, palette);
-                    tools.palette = palette;
+                    let panel = toolbar::panel_height(&this.read(cx).editor, roomy, cx);
+                    let (frame, _) = tools_place(&pin, roomy, panel);
+                    tools.panel = panel;
                     float::place(window, frame, cx);
                 });
             });
@@ -725,7 +725,7 @@ impl Pin {
                 cx.new(|cx| Tools {
                     _changes: cx.observe_in(&view, window, Tools::follow),
                     pin: view,
-                    palette: None,
+                    panel: None,
                 })
             });
             pin.update(cx, |pin, cx| {
@@ -871,9 +871,9 @@ impl Canvas for Pin {
     }
 }
 
-/// Where the window with the toolbar goes, and where in it the rows and the palette are. The frame
-/// has room for the palette when that has a height.
-fn tools_place(pin: &Rect, roomy: bool, palette: Option<f32>) -> (Rect, Stand) {
+/// Where the window with the toolbar goes, and where in it the rows and the panel are. The frame
+/// has room for the panel when that has a height.
+fn tools_place(pin: &Rect, roomy: bool, panel: Option<f32>) -> (Rect, Stand) {
     let width = ui::bar_width(toolbar::BUTTONS.0, toolbar::BUTTONS.1, roomy);
     let widest = width.max(toolbar::looks_width(roomy)).max(Palette::width());
     let (mut frame, second_above) = float::bar_beside(pin, widest, roomy);
@@ -883,7 +883,7 @@ fn tools_place(pin: &Rect, roomy: bool, palette: Option<f32>) -> (Rect, Stand) {
         false => layout::GAP,
     };
     let mut panel_above = second_above;
-    if let Some(height) = palette {
+    if let Some(height) = panel {
         let free = float::free_space(At::new(
             frame.x + frame.width / 2.,
             frame.y + frame.height / 2.,
@@ -914,13 +914,13 @@ fn tools_place(pin: &Rect, roomy: bool, palette: Option<f32>) -> (Rect, Stand) {
 }
 
 impl Tools {
-    /// Makes room for the palette when it opens and gives it back afterwards.
+    /// Makes room for a panel when it opens and gives it back afterwards.
     fn follow(&mut self, pin: gpui::Entity<Pin>, window: &mut Window, cx: &mut Context<Self>) {
         let roomy = touch::is_roomy(window);
-        let palette = toolbar::palette_height(&pin.read(cx).editor, roomy, cx);
-        if palette != self.palette {
-            self.palette = palette;
-            let (frame, _) = tools_place(&pin.read(cx).frame, roomy, palette);
+        let panel = toolbar::panel_height(&pin.read(cx).editor, roomy, cx);
+        if panel != self.panel {
+            self.panel = panel;
+            let (frame, _) = tools_place(&pin.read(cx).frame, roomy, panel);
             cx.defer_in(window, move |_, window, cx| float::place(window, frame, cx));
         }
         cx.notify();
@@ -931,10 +931,10 @@ impl Render for Tools {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         touch::begin(window);
         let roomy = touch::is_roomy(window);
-        let (_, stand) = tools_place(&self.pin.read(cx).frame, roomy, self.palette);
+        let (_, stand) = tools_place(&self.pin.read(cx).frame, roomy, self.panel);
         let editor = &self.pin.read(cx).editor;
         let tools = toolbar::tools(editor, &self.pin, cx);
-        let (looks, palette) = toolbar::around(editor, &self.pin, &stand, roomy, cx);
+        let (looks, open) = toolbar::around(editor, &self.pin, &stand, roomy, cx);
         let rise = |above: bool| if above { 6. } else { -6. };
         let (second, panel) = (rise(stand.second_above), rise(stand.panel_above));
         let bar = stand.bar(ui::panel(cx).p(px(3.)).child(tools));
@@ -942,13 +942,13 @@ impl Render for Tools {
         div()
             .size_full()
             .relative()
-            // The window is larger than what shows of it, and a click there closes the palette.
+            // The window is larger than what shows of it, and a click there closes the panel.
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                pin.update(cx, |pin, cx| pin.editor.close_palette(cx));
+                pin.update(cx, |pin, cx| pin.editor.close_panels(cx));
             })
             .child(motion::appear(bar.occlude(), "tools", second))
             .children(looks.map(|looks| motion::appear(looks.occlude(), "looks", second)))
-            .children(palette.map(|palette| motion::appear(palette.occlude(), "palette", panel)))
+            .children(open.map(|open| motion::appear(open.occlude(), "panel", panel)))
     }
 }
 

@@ -1,6 +1,7 @@
 //! What marks can be drawn with, and what can be set for each.
 
 use snipeek_core::annotation::{Annotation, Color, Dash, Look, Shape};
+use snipeek_core::text::Font;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tool {
@@ -141,6 +142,10 @@ impl Tool {
         )
     }
 
+    pub fn has_font(self) -> bool {
+        self == Self::Text
+    }
+
     pub fn has_two_heads(self) -> bool {
         self == Self::Arrow
     }
@@ -176,6 +181,7 @@ impl Tool {
             filled: false,
             dash: Dash::Solid,
             double: false,
+            font: Font::default(),
         }
     }
 
@@ -206,17 +212,23 @@ pub fn look_of(item: &Annotation, scale: f32) -> Look {
         Shape::Text { background, .. } => background,
         _ => item.style.filled,
     };
+    let font = match item.shape {
+        Shape::Text { font, .. } => font,
+        _ => Font::default(),
+    };
     Look {
         color: item.style.color,
         size: size / scale,
         filled,
         dash: item.style.dash,
         double: item.style.double,
+        font,
     }
 }
 
-/// Changes how a mark looks as far as its kind allows, its size only when `sized`.
-pub fn put_on(item: &mut Annotation, look: &Look, sized: bool, scale: f32) {
+/// Changes how a mark looks as far as its kind allows. Sizes and fonts are only passed on to marks
+/// that are `alike`, made with the tool the look is from.
+pub fn put_on(item: &mut Annotation, look: &Look, alike: bool, scale: f32) {
     let tool = Tool::of(item);
     let size = look.size * scale;
     if tool.has_color() {
@@ -233,8 +245,11 @@ pub fn put_on(item: &mut Annotation, look: &Look, sized: bool, scale: f32) {
     } else if tool.has_fill() {
         item.style.filled = look.filled;
     }
-    if !sized {
+    if !alike {
         return;
+    }
+    if let Shape::Text { font, .. } = &mut item.shape {
+        *font = look.font;
     }
     match &mut item.shape {
         Shape::Text { size: old, .. }
@@ -273,6 +288,7 @@ mod tests {
             filled: true,
             dash: Dash::Dotted,
             double: true,
+            font: Font::named("Georgia"),
         };
         let mut arrow = Annotation {
             id: 0,
@@ -286,14 +302,28 @@ mod tests {
         put_on(&mut arrow, &look, true, 2.);
         assert_eq!(arrow.style.width, 14.);
         let back = look_of(&arrow, 2.);
-        // An arrow cannot be filled.
+        // An arrow cannot be filled, and there is nothing written in it.
         assert_eq!(
             back,
             Look {
                 filled: false,
+                font: Font::default(),
                 ..look
             }
         );
+        let mut words = Annotation {
+            shape: Shape::Text {
+                at: Point::default(),
+                text: "a".into(),
+                size: 20.,
+                background: false,
+                font: Font::default(),
+            },
+            ..arrow.clone()
+        };
+        put_on(&mut words, &look, true, 2.);
+        let back = look_of(&words, 2.);
+        assert_eq!((back.font, back.filled, back.size), (look.font, true, 7.));
         // Another kind of mark takes the color, but keeps its size.
         let mut blur = Annotation {
             shape: Shape::Blur {
