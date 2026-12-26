@@ -1,0 +1,44 @@
+name: CI
+
+# Checks every push. Minutes on macOS count ten times in a private repository, so
+# changes of the documentation alone are left out.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "*.md"]
+  pull_request:
+    paths-ignore: ["docs/**", "*.md"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # The oldest system Snipeek runs on.
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Check the format
+        run: cargo fmt --all --check
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+
+      - name: Lint
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      # Two tests capture the screen, which nobody can allow on a hosted runner.
+      - name: Test
+        run: cargo test --locked --workspace -- --skip display_colors --skip a_recording
