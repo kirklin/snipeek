@@ -14,7 +14,7 @@ use crate::theme::Theme;
 use crate::tool::{COLORS, GROUPS, Tool};
 use crate::touch;
 use crate::ui::{
-    self, IconButton, IconName, bar_height, divider, hint_view, icon, side, small_button,
+    self, IconButton, IconName, Picture, bar_height, divider, hint_view, icon, side, small_button,
     small_side,
 };
 
@@ -44,8 +44,8 @@ fn name(tool: Tool) -> &'static str {
     }
 }
 
-fn icon_of(tool: Tool) -> IconName {
-    match tool {
+fn picture_of(tool: Tool) -> Picture {
+    let icon = match tool {
         Tool::Select => IconName::MousePointer2,
         Tool::Rectangle => IconName::Square,
         Tool::Ellipse => IconName::Circle,
@@ -55,11 +55,12 @@ fn icon_of(tool: Tool) -> IconName {
         Tool::Highlighter => IconName::Highlighter,
         Tool::Text => IconName::Type,
         Tool::Step => IconName::ListOrdered,
-        Tool::Mosaic => IconName::Grid3x3,
+        Tool::Mosaic => return Picture::Mosaic,
         Tool::Blur => IconName::Droplet,
         Tool::Magnifier => IconName::ZoomIn,
         Tool::Spotlight => IconName::Focus,
-    }
+    };
+    icon.into()
 }
 
 /// What the size of a tool is a size of.
@@ -81,7 +82,7 @@ pub fn tools<H: EditorHost>(editor: &Editor, host: &Entity<H>, cx: &App) -> Div 
         let host = host.clone();
         let tool = editor.tool_of(group);
         let is_current = current == Some(tool);
-        let button = IconButton::new(("tool", index), icon_of(tool), name(tool))
+        let button = IconButton::new(("tool", index), picture_of(tool), name(tool))
             .keys(tool.key().to_uppercase())
             .chosen(is_current)
             .on_click(move |_, window, cx| {
@@ -99,7 +100,7 @@ pub fn tools<H: EditorHost>(editor: &Editor, host: &Entity<H>, cx: &App) -> Div 
             .child(button)
             .when(group.len() > 1, |place| place.child(corner(color)))
     };
-    let step = |id: &'static str, icon, hint, keys: &'static str, enabled: bool, redo: bool| {
+    let step = |id: &'static str, icon: IconName, hint, keys: &'static str, enabled: bool, redo: bool| {
         let host = host.clone();
         IconButton::new(id, icon, hint)
             .keys(keys)
@@ -217,7 +218,7 @@ pub fn looks<H: EditorHost>(editor: &Editor, host: &Entity<H>, cx: &App) -> Opti
             let chosen = editor.tool() == Some(*other);
             let button = small_button(
                 other.id(),
-                icon(icon_of(*other), 14.),
+                picture_of(*other).show(14.),
                 name(*other),
                 other.key().to_uppercase(),
                 chosen,

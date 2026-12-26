@@ -1,9 +1,9 @@
 //! The controls Snipeek is built from.
 
 use gpui::{
-    AnimationExt, AnyElement, AnyView, App, BoxShadow, ClickEvent, Context, Div, ElementId,
+    AnimationExt, AnyElement, AnyView, App, Bounds, BoxShadow, ClickEvent, Context, Div, ElementId,
     FontWeight, Hsla, IntoElement, MouseButton, ParentElement, Render, RenderOnce, SharedString,
-    Stateful, Styled, TitlebarOptions, Window, div, hsla, point, prelude::*, px,
+    Stateful, Styled, TitlebarOptions, Window, canvas, div, fill, hsla, point, prelude::*, px,
 };
 pub use lucide_icons::Icon as IconName;
 
@@ -20,6 +20,61 @@ pub fn icon(name: IconName, size: f32) -> Div {
         .size(px(size))
         .flex_none()
         .child(SharedString::from(char::from(name).to_string()))
+}
+
+/// What shows on a button: an icon, or a picture where no icon says what it is.
+#[derive(Clone, Copy)]
+pub enum Picture {
+    Icon(IconName),
+    Mosaic,
+}
+
+impl From<IconName> for Picture {
+    fn from(name: IconName) -> Self {
+        Self::Icon(name)
+    }
+}
+
+impl Picture {
+    pub fn show(self, size: f32) -> Div {
+        match self {
+            Self::Icon(name) => icon(name, size),
+            Self::Mosaic => mosaic(size),
+        }
+    }
+}
+
+/// How strong the blocks of the mosaic are, which look like a picture that was made coarse.
+const BLOCKS: [[f32; 4]; 4] = [
+    [0.35, 1.00, 0.25, 0.80],
+    [1.00, 0.45, 0.85, 0.30],
+    [0.25, 0.80, 0.40, 1.00],
+    [0.90, 0.30, 1.00, 0.45],
+];
+
+fn mosaic(size: f32) -> Div {
+    // Whole and half points keep the edges of the blocks sharp.
+    let side = (size * 0.44).round() / 2.;
+    let blocks = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let color = window.text_style().color;
+            for (row, strengths) in BLOCKS.iter().enumerate() {
+                for (column, strength) in strengths.iter().enumerate() {
+                    let at = point(px(column as f32 * side), px(row as f32 * side));
+                    let block = Bounds::new(bounds.origin + at, gpui::size(px(side), px(side)));
+                    window.paint_quad(fill(block, color.opacity(*strength)));
+                }
+            }
+        },
+    );
+    div()
+        .size(px(size))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .child(blocks.size(px(side * 4.)))
 }
 
 /// The side of a square button, larger for fingers.
@@ -134,7 +189,7 @@ type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct IconButton {
     id: ElementId,
-    icon: IconName,
+    picture: Picture,
     hint: SharedString,
     keys: SharedString,
     chosen: bool,
@@ -143,10 +198,14 @@ pub struct IconButton {
 }
 
 impl IconButton {
-    pub fn new(id: impl Into<ElementId>, icon: IconName, hint: impl Into<SharedString>) -> Self {
+    pub fn new(
+        id: impl Into<ElementId>,
+        picture: impl Into<Picture>,
+        hint: impl Into<SharedString>,
+    ) -> Self {
         Self {
             id: id.into(),
-            icon,
+            picture: picture.into(),
             hint: hint.into(),
             keys: SharedString::default(),
             chosen: false,
@@ -205,7 +264,7 @@ impl RenderOnce for IconButton {
                     .hover(|style| style.bg(theme.hover))
                     .active(|style| style.bg(theme.line))
             })
-            .child(icon(self.icon, if roomy { 19. } else { 16. }))
+            .child(self.picture.show(if roomy { 19. } else { 16. }))
             .tooltip(move |_, cx| hint_view(hint.clone(), keys.clone(), cx))
             .when_some(
                 self.on_click.filter(|_| !self.disabled),
