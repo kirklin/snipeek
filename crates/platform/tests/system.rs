@@ -1,0 +1,171 @@
+//! Runs against the real system. Tests that need screen recording pass without it, and say so.
+#![cfg(target_os = "macos")]
+
+use std::time::Duration;
+
+use snipeek_core::annotation::{Annotation, Shape, Style};
+use snipeek_core::{Bitmap, Point, Rect, ocr, render};
+use snipeek_platform::{capture, color, record, video};
+
+fn page(lines: &[&str]) -> Bitmap {
+    let base = Bitmap::new(900, 400, 2., vec![255; 900 * 400 * 4]).unwrap();
+    let style = Style {
+        color: [20, 20, 20, 255],
+        width: 2.,
+        ..Style::default()
+    };
+    let items: Vec<Annotation> = lines
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            let at = Point::new(40., 40. + index as f32 * 90.);
+            let shape = Shape::Text {
+                at,
+                text: (*text).into(),
+                size: 40.,
+                background: false,
+            };
+            Annotation {
+                id: index as u64,
+                shape,
+                style,
+            }
+        })
+        .collect();
+    render::flatten(&base, &items).unwrap()
+}
+
+#[test]
+fn chinese_and_english_text_is_read_in_place() {
+    let image = page(&["截图工具 Snipeek", "Call 13800138000 now"]);
+    let start = std::time::Instant::now();
+    let lines = snipeek_platform::ocr::recognize(&image).unwrap();
+    println!(
+        "read in {:?}: {:?}",
+        start.elapsed(),
+        ocr::full_text(&lines)
+    );
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].text.contains("截图工具"), "{:?}", lines[0].text);
+    let first = lines[0].units[0].rect;
+    assert!(Rect::new(20., 30., 70., 80.).contains(Point::new(first.x + 20., first.y + 20.)));
+    let hidden = ocr::sensitive_rects(&lines);
+    println!("private part at {hidden:?}");
+    assert_eq!(hidden.len(), 1);
+    assert!(hidden[0].x > 90. && hidden[0].right() < 480.);
+}
+
+#[test]
+fn private_parts_next_to_chinese_are_found() {
+    let image = page(&[
+        "收件人电话 13812345678，请送到。",
+        "Write to hello@example.com",
+    ]);
+    let lines = snipeek_platform::ocr::recognize(&image).unwrap();
+    let hidden = ocr::sensitive_rects(&lines);
+    assert_eq!(hidden.len(), 2, "{:?}", ocr::full_text(&lines));
+}
+
+#[test]
+fn small_text_on_a_full_screen_is_read_right() {
+    let base = Bitmap::new(3472, 2266, 2., vec![255; 3472 * 2266 * 4]).unwrap();
+    let style = Style {
+        color: [20, 20, 20, 255],
+        width: 2.,
+        ..Style::default()
+    };
+    let text = "打开设置，检查快捷键 passed 45 of 45 checks";
+    // The second column lies across the middle of the display, where tiles meet.
+    let items: Vec<Annotation> = (0..100)
+        .map(|index| Annotation {
+            id: index,
+            shape: Shape::Text {
+                at: Point::new(100. + (index % 2) as f32 * 1400., (index / 2) as f32 * 44.),
+                text: text.into(),
+                size: 18.,
+                background: false,
+            },
+            style,
+        })
+        .collect();
+    let lines = snipeek_platform::ocr::recognize(&render::flatten(&base, &items).unwrap()).unwrap();
+    let plain = |text: &str| text.replace(char::is_whitespace, "").replace(',', "，");
+    let right = lines.iter().filter(|line| plain(&line.text) == plain(text));
+    let right = right.count();
+    let some: Vec<_> = lines
+        .iter()
+        .take(6)
+        .map(|line| (&line.text, line.rect))
+        .collect();
+    assert!(
+        right >= 90,
+        "{right} of {} lines, such as {some:?}",
+        lines.len()
+    );
+}
+
+#[test]
+fn display_colors_become_srgb() {
+    let plain = Bitmap::new(1, 1, 1., vec![1, 2, 3, 255]).unwrap();
+    assert_eq!(
+        color::ToSrgb::new(&plain).convert([12, 200, 99, 255]),
+        [12, 200, 99]
+    );
+    if capture::has_permission() {
+        let shot = capture::displays(false).unwrap().remove(0).image;
+        let convert = color::ToSrgb::new(&shot);
+        println!(
+            "display red is sRGB {:?}",
+            convert.convert([255, 0, 0, 255])
+        );
+        assert_eq!(convert.convert([255; 4]), [255; 3]);
+        assert_eq!(convert.convert([0, 0, 0, 255]), [0; 3]);
+    }
+}
+
+#[test]
+fn a_recording_becomes_a_video_and_a_gif() {
+    if !capture::has_permission() {
+        return println!("skipped: screen recording is not allowed");
+    }
+    let folder = std::env::temp_dir().join(format!("snipeek-test-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (clip, gif) = (folder.join("clip.mp4"), folder.join("clip.gif"));
+    let mut recording = record::start(record::Options {
+        display_id: capture::displays(false).unwrap()[0].display_id,
+        area: Rect::new(10., 60., 161., 90.),
+        hidden_windows: Vec::new(),
+        frames_per_second: 30,
+        sharp: true,
+        system_audio: false,
+        microphone: false,
+        show_cursor: true,
+        show_clicks: true,
+        path: clip.clone(),
+    })
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(900));
+    recording.pause().unwrap();
+    let before = recording.seconds();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(recording.seconds(), before);
+    recording.resume().unwrap();
+    std::thread::sleep(Duration::from_millis(900));
+    println!("recorded {before:.2}s, then {:.2}s", recording.seconds());
+    assert_eq!(recording.stop().unwrap(), clip);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    let mut last = 0.;
+    video::to_gif(&clip, &gif, 10, 160, |done| last = done).unwrap();
+    let size = |path| std::fs::metadata(path).unwrap().len();
+    println!("video {} bytes, gif {} bytes", size(&clip), size(&gif));
+    let mut options = gif::DecodeOptions::new();
+    options.set_color_output(gif::ColorOutput::RGBA);
+    let mut decoder = options
+        .read_info(std::fs::File::open(&gif).unwrap())
+        .unwrap();
+    println!("gif is {}x{}", decoder.width(), decoder.height());
+    assert!(decoder.width() <= 160 && decoder.height() > 50);
+    assert!(decoder.read_next_frame().unwrap().is_some());
+    assert_eq!(last, 1.);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
