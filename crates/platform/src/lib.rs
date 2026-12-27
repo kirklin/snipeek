@@ -4,6 +4,7 @@
 pub mod capture;
 pub mod color;
 pub mod elements;
+pub mod front;
 pub mod heic;
 pub mod hotkeys;
 pub mod input;

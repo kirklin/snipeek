@@ -45,9 +45,9 @@ pub struct Thumbnail {
 }
 
 /// What is under the mouse while the picture is dragged.
-struct Dragged {
-    picture: Surface,
-    size: (f32, f32),
+pub struct Dragged {
+    pub picture: Surface,
+    pub size: (f32, f32),
 }
 
 /// Shows a capture that was copied or, when there is a `file` of it, saved.
@@ -79,7 +79,7 @@ pub fn show(product: Product, image: Bitmap, file: Option<PathBuf>, cx: &mut App
 }
 
 /// Where files are that were only made to be dragged.
-fn folder() -> PathBuf {
+pub fn folder() -> PathBuf {
     std::env::temp_dir().join("com.snipeek.captures")
 }
 
@@ -104,7 +104,7 @@ fn remove_old(folder: &Path, now: SystemTime) -> std::io::Result<()> {
 }
 
 /// The size in points at which a picture is shown whole.
-fn fitted((width, height): (f32, f32), scale: f32) -> (f32, f32) {
+pub fn fitted((width, height): (f32, f32), scale: f32) -> (f32, f32) {
     let zoom = (MOST.0 / width).min(MOST.1 / height).min(1. / scale);
     ((width * zoom).max(1.), (height * zoom).max(1.))
 }

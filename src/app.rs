@@ -348,6 +348,10 @@ fn choose(id: &str, cx: &mut App) {
         preferences::open(Page::About, cx);
     } else if let Some(command) = Command::from_id(id) {
         run(command, cx);
+    } else if let Some(what) = id.strip_prefix("history:") {
+        if let Some(window) = Snipeek::get(cx).gallery {
+            let _ = window.update(cx, |gallery, window, cx| gallery.act(what, window, cx));
+        }
     } else if let Some((pin, what)) = id
         .strip_prefix("pin:")
         .and_then(|rest| rest.split_once(':'))
