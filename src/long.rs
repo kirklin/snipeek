@@ -291,6 +291,7 @@ impl LongCapture {
                     title: String::new(),
                     screen: None,
                     on_backdrop: false,
+                    is_kept: false,
                 };
                 match what {
                     Use::Copy => {

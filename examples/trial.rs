@@ -24,6 +24,7 @@ use snipeek_core::ocr::{TextLine, Unit, split_units};
 use snipeek_core::text::Font;
 use snipeek_core::{Bitmap, Point, Rect, render};
 use snipeek_platform::capture::{self, DisplayShot};
+use snipeek_platform::front;
 use snipeek_platform::hotkeys::Conflict;
 use snipeek_platform::panel;
 use snipeek_platform::pasteboard;
@@ -130,6 +131,7 @@ async fn step(line: &str, folder: &std::path::Path, cx: &mut AsyncApp) -> Result
                 title: "Prices".into(),
                 screen: None,
                 on_backdrop: false,
+                is_kept: false,
             };
             let file = rest.contains(&"saved").then(|| folder.join("saved.png"));
             cx.update(|cx| thumbnail::show(product, image, file, cx));
@@ -154,12 +156,13 @@ async fn step(line: &str, folder: &std::path::Path, cx: &mut AsyncApp) -> Result
         // Some captures of the made-up screen, as if they had been made before.
         "remember" => {
             let screen = page()?;
-            let part = |x: f32, y: f32, width: f32, height: f32| {
-                screen.crop(Rect::new(x * 2., y * 2., width * 2., height * 2.))
+            let part = |x: f32, y: f32, width: f32, height: f32| -> Result<_> {
+                let area = Rect::new(x * 2., y * 2., width * 2., height * 2.);
+                Ok((screen.crop(area)?, Some(area)))
             };
             let shots = [
                 (
-                    long_page()?,
+                    (long_page()?, None),
                     "Browser",
                     "Release notes",
                     "第 1 行，编号 0",
@@ -172,7 +175,7 @@ async fn step(line: &str, folder: &std::path::Path, cx: &mut AsyncApp) -> Result
                     "Prices",
                     90_000,
                 ),
-                (card()?, "", "", "", 9_000),
+                ((card()?, None), "", "", "", 9_000),
                 (part(84., 210., 504., 120.)?, "微信", "", "本月 128 单", 700),
                 (
                     part(60., 60., 560., 420.)?,
@@ -183,14 +186,14 @@ async fn step(line: &str, folder: &std::path::Path, cx: &mut AsyncApp) -> Result
                 ),
             ];
             let history = cx.update(|cx| Snipeek::get(cx).history.clone());
-            for (image, app, title, text, age) in shots {
+            for ((image, area), app, title, text, age) in shots {
                 let mut history = history.lock().unwrap();
                 let id = history.add(&NewShot {
                     image: &image,
                     marks: &[],
                     app,
                     title,
-                    screen: None,
+                    screen: area.map(|area| (&screen, area)),
                     created_at: chrono::Utc::now().timestamp() - age,
                 })?;
                 // About where the text is in the smallest of them.
@@ -222,6 +225,62 @@ async fn step(line: &str, folder: &std::path::Path, cx: &mut AsyncApp) -> Result
                     let _ = panel::lower_for_typing(window, true);
                 })
             })?;
+            None
+        }
+        // Goes on with a capture of the history, the newest of which is 0: `edit 2`.
+        "edit" => {
+            cx.update(|cx| {
+                let shots = Snipeek::get(cx).history.lock().unwrap().latest(9)?;
+                let shot = shots.into_iter().nth(number(0)? as usize);
+                overlay::edit_on(shot.context("no such capture")?, 1, FRAME, cx);
+                anyhow::Ok(())
+            })?;
+            None
+        }
+        // How many captures the history has, and which windows are open.
+        "count" => {
+            cx.update(|cx| {
+                let snipeek = Snipeek::get(cx);
+                let shots = snipeek.history.lock().unwrap().latest(99)?;
+                println!(
+                    "{} captures, {} overlays, {} pins, history {}",
+                    shots.len(),
+                    snipeek.overlays.len(),
+                    snipeek.pins.len(),
+                    match snipeek.gallery {
+                        Some(window) if window.read(cx).is_ok() => "open",
+                        _ => "closed",
+                    }
+                );
+                anyhow::Ok(())
+            })?;
+            None
+        }
+        // Opens the history as the menu does, with the keyboard, and copies from it. Tells whether
+        // the app that had the keyboard has it again.
+        "borrow" => {
+            let before = front::other_app();
+            cx.update(|cx| {
+                gallery::open(cx);
+                let window = Snipeek::get(cx).gallery.context("no history")?;
+                window.update(cx, |_, window, cx| {
+                    float::place(window, Rect::new(FRAME.x, FRAME.y, 800., 420.), cx);
+                })
+            })?;
+            let wait = |time| cx.background_executor().timer(Duration::from_millis(time));
+            wait(300).await;
+            let during = front::other_app();
+            cx.update(|cx| {
+                let window = Snipeek::get(cx).gallery.context("no history")?;
+                window.update(cx, |gallery, window, cx| gallery.act("copy", window, cx))
+            })?;
+            wait(500).await;
+            let after = front::other_app();
+            println!(
+                "own while open: {}, back: {}",
+                during.is_none(),
+                after == before
+            );
             None
         }
         // As if another app had these keys.
@@ -475,7 +534,7 @@ async fn step(line: &str, folder: &std::path::Path, cx: &mut AsyncApp) -> Result
             button: MouseButton::Left,
             position: at()?,
             modifiers,
-            click_count: 1,
+            click_count: if rest.contains(&"double") { 2 } else { 1 },
         })),
         "scroll" => Some(PlatformInput::Scroll(ScrollEvent {
             position: at()?,

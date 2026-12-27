@@ -137,6 +137,15 @@ pub fn open_at_mouse(image: Bitmap, marks: Vec<Annotation>, cx: &mut App) {
     open(image, marks, Rect::new(x, y, width, height), zoom, true, cx);
 }
 
+/// Pins a picture at the mouse with the tools to draw on it.
+pub fn open_to_mark(image: Bitmap, marks: Vec<Annotation>, cx: &mut App) {
+    let count = Snipeek::get(cx).pins.len();
+    open_at_mouse(image, marks, cx);
+    if let Some((_, pin)) = Snipeek::get(cx).pins.get(count).cloned() {
+        let _ = pin.update(cx, |pin, window, cx| pin.toggle_tools(window, cx));
+    }
+}
+
 fn open(image: Bitmap, marks: Vec<Annotation>, frame: Rect, zoom: f32, fades: bool, cx: &mut App) {
     let id = Snipeek::update(cx, |snipeek| {
         snipeek.next_pin += 1;
@@ -633,11 +642,12 @@ impl Pin {
                     title: String::new(),
                     screen: None,
                     on_backdrop: false,
+                    is_kept: false,
                 };
                 match what {
                     "copy" => output::copy_pin(product, cx),
                     "save" => output::save_pin(product, cx),
-                    _ => cx.defer(|cx| output::save_as(product, true, cx)),
+                    _ => cx.defer(|cx| output::save_as(product, cx)),
                 }
             }
             "tools" => self.toggle_tools(window, cx),

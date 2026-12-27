@@ -76,6 +76,32 @@ impl Bitmap {
         })
     }
 
+    /// The image in the middle of a larger one that is empty around it, and where it lies there.
+    pub fn in_middle_of(&self, width: u32, height: u32) -> Result<(Self, Rect)> {
+        ensure!(
+            self.width <= width && self.height <= height,
+            "a {}x{} image does not fit into {width}x{height}",
+            self.width,
+            self.height
+        );
+        let (left, top) = ((width - self.width) / 2, (height - self.height) / 2);
+        let (row, stride) = (self.width as usize * 4, width as usize * 4);
+        let mut pixels = vec![0; stride * height as usize];
+        let rows = pixels.chunks_exact_mut(stride).skip(top as usize);
+        for (to, from) in rows.zip(self.pixels.chunks_exact(row)) {
+            to[left as usize * 4..][..row].copy_from_slice(from);
+        }
+        let mut whole = Self::new(width, height, self.scale, pixels)?;
+        whole.icc = self.icc.clone();
+        let area = Rect::new(
+            left as f32,
+            top as f32,
+            self.width as f32,
+            self.height as f32,
+        );
+        Ok((whole, area))
+    }
+
     pub fn to_png(&self) -> Result<Vec<u8>> {
         let mut png = Vec::new();
         let mut encoder =
@@ -314,6 +340,18 @@ mod tests {
         assert_eq!((part.width, part.height), (4, 2));
         assert!(numbered(4, 4).crop(Rect::new(9., 9., 2., 2.)).is_err());
         assert!(numbered(4, 4).crop(Rect::new(3.6, 0., 0.2, 2.)).is_err());
+    }
+
+    #[test]
+    fn a_small_image_comes_back_out_of_the_middle_of_a_large_one() {
+        let small = numbered(3, 2);
+        let (whole, area) = small.in_middle_of(8, 5).unwrap();
+        assert_eq!((whole.width, whole.height), (8, 5));
+        assert_eq!(area, Rect::new(2., 1., 3., 2.));
+        assert_eq!(whole.crop(area).unwrap().pixels, small.pixels);
+        assert_eq!(whole.pixel(1, 1), Some([0; 4]));
+        assert_eq!(whole.pixel(4, 3), Some([0; 4]));
+        assert!(small.in_middle_of(8, 1).is_err());
     }
 
     #[test]

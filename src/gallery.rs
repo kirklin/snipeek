@@ -294,8 +294,9 @@ impl Gallery {
         match what {
             "copy" => self.copy(cx),
             "pin" => self.pin(cx),
+            "edit" => self.edit(cx),
             "save" => self.with_product(cx, output::save_again),
-            "save-as" => self.with_product(cx, |product, cx| output::save_as(product, false, cx)),
+            "save-as" => self.with_product(cx, output::save_as),
             "text" => self.copy_text(cx),
             "delete" => self.delete(window, cx),
             _ => {}
@@ -312,6 +313,20 @@ impl Gallery {
     fn pin(&mut self, cx: &mut Context<Self>) {
         self.with_product(cx, |product, cx| {
             pin::open_at_mouse(product.image, product.marks, cx);
+            finish(cx);
+        });
+    }
+
+    /// Goes on with a capture where it was made. One that is too large for that is pinned.
+    fn edit(&mut self, cx: &mut Context<Self>) {
+        let Some(shot) = self.shot().cloned() else {
+            return;
+        };
+        if overlay::edit(&shot, cx) {
+            return;
+        }
+        self.with_product(cx, |product, cx| {
+            pin::open_to_mark(product.image, product.marks, cx);
             finish(cx);
         });
     }
@@ -340,6 +355,7 @@ impl Gallery {
         let mut entries = vec![
             item("copy", tr("复制", "Copy")),
             item("pin", tr("贴图", "Pin")),
+            item("edit", tr("编辑", "Edit")),
             Entry::Line,
             item("save", tr("保存", "Save")),
             item("save-as", tr("另存为...", "Save as...")),
@@ -400,6 +416,7 @@ impl Gallery {
             "w" if command => self.close(window),
             "c" if command && key.modifiers.shift => self.act("text", window, cx),
             "c" if command => self.act("copy", window, cx),
+            "e" if command => self.act("edit", window, cx),
             "p" if command => self.act("pin", window, cx),
             "s" if command && key.modifiers.shift => self.act("save-as", window, cx),
             "s" if command => self.act("save", window, cx),
@@ -582,6 +599,7 @@ impl Gallery {
                     .flex()
                     .gap(px(6.))
                     .ml(px(2.))
+                    .child(words("edit", tr("编辑", "Edit"), "⌘E", Weight::Plain))
                     .child(words("pin", tr("贴图", "Pin"), "⌘P", Weight::Plain))
                     .child(words("copy", tr("复制", "Copy"), "⏎", Weight::Strong)),
             );
@@ -814,6 +832,7 @@ fn product(shot: Shot, path: PathBuf) -> anyhow::Result<Product> {
         title: shot.title,
         screen: None,
         on_backdrop: false,
+        is_kept: true,
     })
 }
 

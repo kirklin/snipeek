@@ -7,7 +7,7 @@ use snipeek_core::ocr::{self, TextLine};
 use snipeek_core::{Bitmap, Rect};
 
 /// How many captures keep the whole screen, so their selection can be changed later.
-const WHOLE_SCREENS: i64 = 20;
+const WHOLE_SCREENS: i64 = 50;
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS shots (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -76,7 +76,8 @@ impl History {
         self.folder.join(format!("{id}.png"))
     }
 
-    fn screen_path(&self, id: i64) -> PathBuf {
+    /// The whole screen of a capture, which only recent ones have.
+    pub fn screen_path(&self, id: i64) -> PathBuf {
         self.folder.join(format!("{id}.screen.png"))
     }
 
@@ -172,6 +173,16 @@ impl History {
         Ok(shots.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The newest captures, without their text, which takes the longest to read.
+    pub fn latest(&self, limit: usize) -> Result<Vec<Shot>> {
+        let columns = COLUMNS.replace("lines", "NULL");
+        let mut found = self.database.prepare(&format!(
+            "SELECT {columns} FROM shots ORDER BY created_at DESC, id DESC LIMIT {limit}"
+        ))?;
+        let shots = found.query_map([], read)?;
+        Ok(shots.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn get(&self, id: i64) -> Result<Option<Shot>> {
         let query = format!("SELECT {COLUMNS} FROM shots WHERE id = ?1");
         Ok(self.database.query_row(&query, [id], read).optional()?)
@@ -179,17 +190,6 @@ impl History {
 
     pub fn image(&self, shot: &Shot) -> Result<Bitmap> {
         read_image(&self.image_path(shot.id), shot.scale)
-    }
-
-    /// The whole screen of a recent capture and where the image lies in it.
-    pub fn screen(&self, shot: &Shot) -> Result<Option<(Bitmap, Rect)>> {
-        let Some(area) = shot.selection else {
-            return Ok(None);
-        };
-        Ok(Some((
-            read_image(&self.screen_path(shot.id), shot.scale)?,
-            area,
-        )))
     }
 
     /// The ids of captures whose text has not been read yet, as after a crash.
@@ -341,10 +341,8 @@ pub(crate) mod tests {
         let shot = history.get(id).unwrap().unwrap();
         assert_eq!((shot.app.as_str(), &shot.marks[..]), ("Safari", &marks[..]));
         assert_eq!(history.image(&shot).unwrap().pixels, image(5).pixels);
-        assert_eq!(
-            history.screen(&shot).unwrap().unwrap().1,
-            Rect::new(1., 1., 4., 4.)
-        );
+        assert_eq!(shot.selection, Some(Rect::new(1., 1., 4., 4.)));
+        assert!(history.screen_path(id).exists());
     }
 
     #[test]
@@ -369,6 +367,23 @@ pub(crate) mod tests {
         assert_eq!(found("room_"), [chat]);
         assert_eq!(found("m_7"), [chat]);
         assert!(found("o__").is_empty());
+    }
+
+    #[test]
+    fn the_latest_come_first_and_without_their_text() {
+        let folder = Folder::new();
+        let mut history = History::open(&folder.0).unwrap();
+        let ids = [3, 9, 6].map(|time| add(&mut history, time, "Notes", "words"));
+        let latest = history.latest(2).unwrap();
+        assert_eq!(
+            latest.iter().map(|shot| shot.id).collect::<Vec<_>>(),
+            ids[1..]
+        );
+        assert!(
+            latest
+                .iter()
+                .all(|shot| shot.lines.is_none() && shot.app == "Notes")
+        );
     }
 
     #[test]

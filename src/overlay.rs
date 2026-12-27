@@ -1,22 +1,24 @@
 //! The frozen screen a capture is made from.
 
+mod past;
+
 use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext, BorderStyle, Bounds, ClickEvent, Context, CursorStyle, Div, Entity,
     FocusHandle, Focusable, HitboxBehavior, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba, ScrollDelta,
-    ScrollEvent, SharedString, Styled, Subscription, Window, WindowBackgroundAppearance,
+    ScrollEvent, SharedString, Styled, Subscription, Task, Window, WindowBackgroundAppearance,
     WindowBounds, WindowKind, WindowOptions, canvas, div, fill, point, prelude::*, px, quad, rgba,
     size,
 };
-use snipeek_core::annotation::Handle;
+use snipeek_core::annotation::{Annotation, Handle};
 use snipeek_core::color::{ColorFormat, Legibility, Rgb, contrast, legibility};
 use snipeek_core::measure::{Gap, fit, gap};
 use snipeek_core::ocr::{
     Place, TextLine, full_text, nearest, rects_between, sensitive_rects, text_between, within,
 };
-use snipeek_core::{Rect, layout};
+use snipeek_core::{Bitmap, Rect, layout};
 use snipeek_platform::capture::DisplayShot;
 use snipeek_platform::color::ToSrgb;
 use snipeek_platform::translate::{Outcome, translate};
@@ -38,6 +40,9 @@ use crate::touch::{self, Canvas, Stroke};
 use crate::ui::{self, IconButton, IconName, divider};
 use crate::{float, long, loupe, notice, pin, recorder, toolbar};
 
+use past::Past;
+pub use past::{edit, edit_on};
+
 type At = snipeek_core::Point;
 
 const SHADE: Rgba = Rgba {
@@ -45,6 +50,13 @@ const SHADE: Rgba = Rgba {
     g: 0.,
     b: 0.,
     a: 0.42,
+};
+/// Behind a capture without a screen around it.
+const NOTHING: Rgba = Rgba {
+    r: 0.36,
+    g: 0.36,
+    b: 0.38,
+    a: 1.,
 };
 /// How different two colors may be and still count as the same when looking for edges.
 const TOLERANCE: u8 = 12;
@@ -168,8 +180,7 @@ pub struct Overlay {
     on_backdrop: bool,
     /// Whether the overlay has made way for the windows of an input method.
     lowered: bool,
-    replays: Vec<Shot>,
-    replay: Option<usize>,
+    past: Past,
     stroke: Stroke,
     /// What is lit on its way from one target to the next.
     glide: Glide,
@@ -245,6 +256,7 @@ pub fn close_all(cx: &mut App) {
         let _ = window.update(cx, |overlay, window, cx| {
             overlay.editor.release(window, cx);
             overlay.surface.release(window, cx);
+            overlay.past.release(window, cx);
             window.remove_window();
         });
     }
@@ -297,13 +309,15 @@ impl Overlay {
             rounds: 0,
             on_backdrop: false,
             lowered: false,
-            replays: Vec::new(),
-            replay: None,
+            past: Past::default(),
             stroke: Stroke::default(),
             glide: Glide::default(),
             opened: Instant::now(),
         };
         overlay.look_for_targets(cx);
+        if matches!(mode, Mode::Capture | Mode::Text) {
+            overlay.list_past(cx);
+        }
         if mode == Mode::Text && overlay.hovered {
             overlay.read_ahead(cx);
         }
@@ -449,9 +463,7 @@ impl Overlay {
         );
         self.selection = Rect::from_corners(from, to).intersect(&self.whole());
         self.phase = Phase::Selected;
-        let widest = bar_width(true).max(toolbar::looks_width(true));
-        let fits = widest + 16. <= self.frame.width;
-        touch::set_roomy(self.stroke.is_down() && fits, window);
+        self.make_roomy(self.stroke.is_down(), window);
         cx.notify();
         match self.mode {
             Mode::Text => self.read(cx),
@@ -459,6 +471,12 @@ impl Overlay {
             Mode::Record => self.start_recording(window, cx),
             Mode::Capture | Mode::Measure => {}
         }
+    }
+
+    /// Makes the controls large enough for a finger, if that is wanted and there is room.
+    fn make_roomy(&self, wanted: bool, window: &Window) {
+        let widest = bar_width(true).max(toolbar::looks_width(true));
+        touch::set_roomy(wanted && widest + 16. <= self.frame.width, window);
     }
 
     /// Chooses an area given in points from the top left of the display.
@@ -737,7 +755,11 @@ impl Overlay {
         }
         if let Phase::Drawing { from } = self.phase {
             let drawn = self.drawn(from);
-            if drawn.width.max(drawn.height) < 4. * self.scale() {
+            let is_click = drawn.width.max(drawn.height) < 4. * self.scale();
+            if is_click && self.past.is_shown() {
+                // Which windows there were is not known, so the selection stays.
+                self.phase = Phase::Selected;
+            } else if is_click {
                 // A click takes what is under the mouse.
                 self.look_for_targets(cx);
                 let target = self.target().unwrap_or(self.whole());
@@ -774,6 +796,8 @@ impl Overlay {
             window.focus(&self.focus, cx);
         } else if self.reading.is_some() && self.mode != Mode::Text {
             self.reading = None;
+        } else if self.past.is_shown() {
+            self.end_past(window, cx);
         } else if self.phase == Phase::Selected && self.mode == Mode::Capture {
             self.editor.release(window, cx);
             let base = self.editor.base.clone();
@@ -809,6 +833,8 @@ impl Overlay {
                 return;
             }
             match name {
+                "," => self.go_through_past(true, window, cx),
+                "." => self.go_through_past(false, window, cx),
                 "tab" if self.reading.is_none() => self.open_sizing(window, cx),
                 "s" if keys.platform && keys.shift => self.save_as(window, cx),
                 "escape" if self.reading.is_some() => self.back(window, cx),
@@ -861,8 +887,8 @@ impl Overlay {
                 let to = At::new(self.mouse.x + dx * step, self.mouse.y + dy * step);
                 input::move_mouse(self.on_desktop(to));
             }
-            "," => self.replay(true, cx),
-            "." => self.replay(false, cx),
+            "," => self.go_through_past(true, window, cx),
+            "." => self.go_through_past(false, window, cx),
             _ => {}
         }
         cx.notify();
@@ -931,52 +957,6 @@ impl Overlay {
         }
     }
 
-    /// Goes back to an earlier capture, with its screen, selection and marks.
-    fn replay(&mut self, older: bool, cx: &mut Context<Self>) {
-        let history = Snipeek::get(cx).history.clone();
-        if self.replays.is_empty() {
-            let shots = history.lock().unwrap().search("", 60).unwrap_or_default();
-            self.replays = shots
-                .into_iter()
-                .filter(|shot| shot.selection.is_some())
-                .collect();
-        }
-        let next = match (self.replay, older) {
-            (None, true) => 0,
-            (None, false) => return,
-            (Some(index), true) => index + 1,
-            (Some(index), false) => index.saturating_sub(1),
-        };
-        let Some(shot) = self.replays.get(next).cloned() else {
-            return;
-        };
-        self.replay = Some(next);
-        cx.spawn(async move |this, cx| {
-            let wanted = shot.clone();
-            let screen = cx
-                .background_spawn(async move { history.lock().unwrap().screen(&wanted) })
-                .await;
-            let Ok(Some((screen, selection))) = screen else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                let marks = shot.marks.into_iter().map(|mut mark| {
-                    mark.rebase(selection.x, selection.y);
-                    mark
-                });
-                this.surface = Surface::new(&screen);
-                this.srgb = ToSrgb::new(&screen);
-                let settings = &Snipeek::get(cx).settings;
-                this.editor = Editor::new(screen, marks.collect(), settings);
-                this.ahead = None;
-                this.selection = selection;
-                this.phase = Phase::Selected;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn product(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Product> {
         self.editor.finish_typing(window, cx);
         let marks = self.editor.document.items();
@@ -985,7 +965,9 @@ impl Overlay {
             self.selection.x + self.selection.width / 2.,
             self.selection.y + self.selection.height / 2.,
         );
-        if let Some(window) = self.window_under(middle) {
+        if !self.tell_past(&mut product)
+            && let Some(window) = self.window_under(middle)
+        {
             (product.app, product.title) = (window.app.clone(), window.title.clone());
         }
         product.on_backdrop = self.on_backdrop;
@@ -1001,11 +983,13 @@ impl Overlay {
             };
             leave(cx);
             copy_text(&text, cx);
+            self.end_history(cx);
             return;
         }
         if let Some(product) = self.product(window, cx) {
             leave(cx);
             output::copy(product, cx);
+            self.end_history(cx);
         }
     }
 
@@ -1020,7 +1004,7 @@ impl Overlay {
     fn save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(product) = self.product(window, cx) {
             leave(cx);
-            cx.defer(move |cx| output::save_as(product, true, cx));
+            cx.defer(move |cx| output::save_as(product, cx));
         }
     }
 
@@ -1044,6 +1028,7 @@ impl Overlay {
         leave(cx);
         pin::open_at(product.image.clone(), product.marks.clone(), at, cx);
         output::keep(product, cx);
+        self.end_history(cx);
     }
 
     /// The selection in points from the top left of its display.
@@ -1266,6 +1251,10 @@ impl Overlay {
                     true => tr("Esc 清除", "Esc clear"),
                     false => tr("Esc 退出", "Esc exit"),
                 },
+            ],
+            _ if self.has_past() => &[
+                tr("C 复制颜色 · F 换格式", "C copy · F format"),
+                tr("按「,」查看历史截图", "Press , for history"),
             ],
             _ => &[tr("C 复制颜色 · F 换格式", "C copy · F format")],
         };
@@ -2108,9 +2097,12 @@ impl Render for Overlay {
             true => CursorStyle::Crosshair,
             false => CursorStyle::Arrow,
         };
+        let past = panels.then(|| self.past_bar(roomy, cx)).flatten();
         div()
             .size_full()
             .relative()
+            // Around a capture whose screen is gone there is nothing to see.
+            .when(self.past.is_alone(), |root| root.bg(NOTHING))
             .track_focus(&self.focus)
             .cursor(cursor)
             .on_mouse_down(
@@ -2132,6 +2124,7 @@ impl Render for Overlay {
             .children(self.editor.keyboard(cx))
             .children(tags)
             .children(label)
+            .children(past.map(|past| motion::appear(past, "past", -6.)))
             .when(panels, |root| {
                 let bars = self.bars(roomy, cx);
                 let translation = self.translation(roomy, cx);
@@ -2157,7 +2150,15 @@ impl Render for Overlay {
                 |root| {
                     let close = IconButton::new("leave", IconName::X, tr("关闭", "Close"))
                         .on_click(|_, _, cx| leave(cx));
-                    let bar = ui::panel(cx).p(px(3.)).child(close);
+                    let past = (touch::is_recent() && self.has_past()).then(|| {
+                        let hint = tr("历史截图", "Past captures");
+                        IconButton::new("past", IconName::History, hint)
+                            .keys(",")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.go_through_past(true, window, cx);
+                            }))
+                    });
+                    let bar = ui::panel(cx).p(px(3.)).flex().children(past).child(close);
                     let place = div()
                         .absolute()
                         .right(px(16.))
@@ -2218,7 +2219,11 @@ impl Canvas for Overlay {
     fn give_up(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         (self.drag, self.measured_from) = (None, None);
         if matches!(self.phase, Phase::Drawing { .. }) {
-            self.phase = Phase::Picking;
+            // An earlier capture still has the selection it came with.
+            self.phase = match self.past.is_shown() {
+                true => Phase::Selected,
+                false => Phase::Picking,
+            };
         }
         self.editor.give_up(cx);
         cx.notify();

@@ -27,6 +27,8 @@ pub struct Product {
     /// The whole screen and where in it the image was cut out.
     pub screen: Option<(Bitmap, Rect)>,
     pub on_backdrop: bool,
+    /// Whether the history has it already, just as it is.
+    pub is_kept: bool,
 }
 
 impl Product {
@@ -47,6 +49,7 @@ impl Product {
             title: String::new(),
             screen: Some((screen.clone(), selection)),
             on_backdrop: false,
+            is_kept: false,
         })
     }
 
@@ -202,7 +205,7 @@ fn saved(path: PathBuf, cx: &mut App) {
 }
 
 /// Asks where to save a capture and what to call it. The end of the name says of which type it is.
-pub fn save_as(product: Product, is_new: bool, cx: &mut App) {
+pub fn save_as(product: Product, cx: &mut App) {
     let settings = &Snipeek::get(cx).settings;
     let folder = settings.save_folder.clone();
     let name = product.name(&product.image, settings);
@@ -215,11 +218,9 @@ pub fn save_as(product: Product, is_new: bool, cx: &mut App) {
         let chosen = chosen.await;
         cx.update(|cx| match chosen {
             Ok(Ok(Some(path))) => {
-                let then = move |product, _, path, cx: &mut App| {
+                let then = |product, _, path, cx: &mut App| {
                     saved(path, cx);
-                    if is_new {
-                        remember(product, cx);
-                    }
+                    remember(product, cx);
                 };
                 save_and(product, Some(path), then, cx);
             }
@@ -298,6 +299,9 @@ fn encode(image: &Bitmap, kind: FileType, quality: u8) -> Result<Vec<u8>> {
 /// Adds a capture that was copied or pinned to the history, and saves a file of it when that is
 /// asked for in the settings.
 pub fn keep(product: Product, cx: &mut App) {
+    if product.is_kept {
+        return;
+    }
     let settings = Snipeek::get(cx).settings.clone();
     if settings.save_all {
         let work = product.clone();
@@ -320,6 +324,9 @@ pub fn keep(product: Product, cx: &mut App) {
 
 /// Adds a capture to the history and reads its text for the search.
 fn remember(product: Product, cx: &mut App) {
+    if product.is_kept {
+        return;
+    }
     let history = Snipeek::get(cx).history.clone();
     cx.spawn(async move |cx| {
         let added = cx
