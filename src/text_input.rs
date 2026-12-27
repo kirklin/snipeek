@@ -245,6 +245,10 @@ impl TextInput {
                     (true, true) => self.before(head, option)..head,
                     (true, false) => head..self.after(head, option),
                 };
+                if range.is_empty() && command {
+                    // With nothing to delete here, it may mean something around the field.
+                    return;
+                }
                 if !range.is_empty() {
                     self.replace(range, "", cx);
                 }
@@ -253,9 +257,10 @@ impl TextInput {
             "enter" => cx.emit(TextEvent::Submitted),
             "escape" => cx.emit(TextEvent::Cancelled),
             "a" if command => self.select_all(cx),
+            // With nothing chosen here, what is around the field is meant.
+            "c" | "x" if command && empty => return,
             "c" | "x" if command => {
-                let copied =
-                    !empty && pasteboard::copy_text(&self.text[self.selection.clone()]).is_ok();
+                let copied = pasteboard::copy_text(&self.text[self.selection.clone()]).is_ok();
                 if copied && key.key == "x" {
                     self.replace(self.selection.clone(), "", cx);
                 }
