@@ -52,7 +52,7 @@ shot selected.png
 |-|-|
 | `settings.json` | 设置 |
 | `history.db` | 截图信息和识别出的文字 |
-| `captures/` | 截图原图，最近 20 次另存整个屏幕 |
+| `captures/` | 截图原图，最近 50 次另存整个屏幕 |
 | `pins/` | 当前的贴图 |
 
 标注和原图分开保存，因此历史记录中的标注仍可修改。
@@ -63,7 +63,9 @@ shot selected.png
 
 ## 检查和发布
 
-推送到 `main` 后，GitHub Actions 会检查格式和代码并运行测试，只改文档时不运行。
+推送到 `main` 后，GitHub Actions 会在 macOS 15 上检查格式和代码并运行测试，只改文档时不运行。
+
+最低支持 macOS 15，由 `.cargo/config.toml` 和 `assets/Info.plist` 指定。使用更新的系统接口前，先判断系统版本。安装包在 macOS 26 上构建，发布前会在 macOS 15 上运行一次。
 
 发布新版本时，先更改 `Cargo.toml` 中的版本号并提交，再推送同名标签，安装包会放进仓库的 Releases：
 

@@ -16,7 +16,7 @@ macOS 上的截图、贴图、标注和测量工具。
 
 ## 快速开始
 
-需要 macOS 26 和 Rust 1.100。
+需要 macOS 15 或更高版本，构建需要 Xcode 26 和 Rust 1.100。
 
 ```bash
 ./scripts/bundle.sh
