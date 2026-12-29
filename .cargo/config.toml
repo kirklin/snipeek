@@ -1,3 +1,4 @@
-# The oldest system Snipeek runs on. Translation needs it, and it decides how Swift is linked.
+# The oldest system Snipeek runs on, as assets/Info.plist says too. Recording and translation need
+# it. What only later systems have must be asked for before it is used.
 [env]
-MACOSX_DEPLOYMENT_TARGET = "26.0"
+MACOSX_DEPLOYMENT_TARGET = "15.0"
