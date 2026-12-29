@@ -31,7 +31,7 @@ public func snipeekTranslate(
     }
     Task { [target] in
         var (status, answer): (Int32, String)
-        switch await LanguageAvailability().status(from: source, to: target) {
+        switch await availability(from: source, to: target) {
         case .installed:
             do {
                 if #available(macOS 26.0, *), !inView {
@@ -48,6 +48,19 @@ public func snipeekTranslate(
         }
         answer.withCString { request.reply(request.context, status, $0) }
     }
+}
+
+/// Whether the system can translate. For a moment after it was asked for the first time it may say
+/// that a language still has to be downloaded when it is there, so that answer is asked for again.
+private func availability(
+    from source: Locale.Language, to target: Locale.Language
+) async -> LanguageAvailability.Status {
+    for _ in 0..<4 {
+        let status = await LanguageAvailability().status(from: source, to: target)
+        if status != .supported { return status }
+        try? await Task.sleep(for: .milliseconds(500))
+    }
+    return .supported
 }
 
 private struct NoAnswer: LocalizedError {
