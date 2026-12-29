@@ -6,6 +6,7 @@ use std::process::Command;
 fn main() {
     const SOURCE: &str = "swift/translate.swift";
     println!("cargo:rerun-if-changed={SOURCE}");
+    println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
@@ -14,6 +15,7 @@ fn main() {
         Ok("aarch64") => "arm64",
         _ => "x86_64",
     };
+    let oldest = std::env::var("MACOSX_DEPLOYMENT_TARGET").expect(".cargo/config.toml sets it");
     let library = out.join("libsnipeek_translate.a");
     let status = Command::new("xcrun")
         .args([
@@ -27,7 +29,7 @@ fn main() {
             "-module-name",
             "SnipeekTranslate",
             "-target",
-            &format!("{arch}-apple-macosx26.0"),
+            &format!("{arch}-apple-macosx{oldest}"),
         ])
         .arg("-o")
         .arg(&library)
@@ -48,7 +50,7 @@ fn main() {
         "cargo:rustc-link-search=native={}/usr/lib/swift",
         sdk.trim()
     );
-    for framework in ["Translation", "NaturalLanguage", "Foundation"] {
+    for framework in ["Translation", "NaturalLanguage", "SwiftUI", "AppKit"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
 }

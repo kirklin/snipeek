@@ -19,6 +19,7 @@ unsafe extern "C" {
     fn snipeek_translate(
         text: *const c_char,
         target: *const c_char,
+        in_view: bool,
         context: *mut c_void,
         reply: Reply,
     );
@@ -27,6 +28,16 @@ unsafe extern "C" {
 /// Translates a text to `target`, a language tag like `zh-Hans`, or to English when it is in
 /// that language already.
 pub async fn translate(text: &str, target: &str) -> Outcome {
+    ask(text, target, false).await
+}
+
+/// Translates the way that is the only one before macOS 26, on any system, to try it out.
+#[doc(hidden)]
+pub async fn translate_in_view(text: &str, target: &str) -> Outcome {
+    ask(text, target, true).await
+}
+
+async fn ask(text: &str, target: &str, in_view: bool) -> Outcome {
     let text = CString::new(text.replace('\0', "")).expect("no zero bytes are left");
     let Ok(target) = CString::new(target) else {
         return Outcome::NotSupported(target.into());
@@ -35,7 +46,7 @@ pub async fn translate(text: &str, target: &str) -> Outcome {
     let context = Box::into_raw(Box::new(sender)).cast();
     // SAFETY: The texts are copied before the call returns, and the reply, which comes exactly
     // once, takes the sender back.
-    unsafe { snipeek_translate(text.as_ptr(), target.as_ptr(), context, answered) };
+    unsafe { snipeek_translate(text.as_ptr(), target.as_ptr(), in_view, context, answered) };
     receiver
         .recv()
         .await
