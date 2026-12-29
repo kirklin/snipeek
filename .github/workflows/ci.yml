@@ -20,8 +20,11 @@ concurrency:
 jobs:
   check:
     # The oldest system Snipeek runs on.
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 40
+    env:
+      # Translation has a newer way since macOS 26, which older versions of Xcode do not know.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app
     steps:
       - uses: actions/checkout@v7
 

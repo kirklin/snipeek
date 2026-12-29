@@ -15,7 +15,6 @@ permissions:
 
 jobs:
   build:
-    # The oldest system Snipeek runs on.
     runs-on: macos-26
     timeout-minutes: 40
     steps:
@@ -53,9 +52,28 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The package must open on the oldest system Snipeek runs on, not only on the one it was built on.
+  oldest:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: Snipeek-*
+          merge-multiple: true
+          skip-decompress: true
+
+      - name: Recognize text with the package
+        run: |
+          sw_vers
+          ditto -x -k Snipeek-*.zip unpacked
+          unpacked/Snipeek.app/Contents/MacOS/snipeek --prepare | tee answer.txt
+          grep "is ready" answer.txt
+
   release:
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [build, oldest]
     runs-on: ubuntu-latest
     permissions:
       contents: write
