@@ -55,7 +55,7 @@ unicode-segmentation = "1.13.3"
 
 [package]
 name = "snipeek"
-version = "0.1.1"
+version = "0.1.2"
 description = "Capture, pin, measure and annotate anything on screen"
 edition.workspace = true
 publish.workspace = true
