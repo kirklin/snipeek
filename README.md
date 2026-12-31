@@ -1,33 +1,49 @@
 # Snipeek
 
-macOS 上的截图、贴图、标注和测量工具。
+English | [简体中文](README.zh-CN.md)
 
-![一次截图的去向](docs/images/flow.svg)
+Capture, pin, annotate and measure anything on the screen of your Mac.
 
-## 功能
+![Where a capture goes](docs/images/flow.svg)
 
-- **截图**：自动识别窗口和界面元素，可输入尺寸、锁定比例和延时，支持 PNG、WebP、JPEG 和 HEIC，可保留 HDR 高光
-- **贴图**：图片、文字和颜色都能贴在屏幕上，可缩放、旋转、调整透明度和鼠标穿透，重启后自动恢复
-- **标注**：十二种工具，颜色、字体、粗细和线型都能更改，支持多选、对齐和调整层级
-- **测量**：自动量出间距和大小，放大镜取色，比较颜色对比度，把贴图和界面对照并标出差异
-- **屏幕翻译**：译文直接覆盖在原文的位置，排版不变，可以复制、贴图或继续标注
-- **文字识别**：选取、翻译图中的文字，自动合并段落内的换行，一键给手机号、密钥等隐私信息打码
-- **二维码识别**：框选后显示二维码的内容，可以复制或打开网址
-- **历史记录**：截图时前后切换，或按图中的文字搜索，恢复当时的屏幕和选区后重新贴图、复制和编辑
-- **长截图和录屏**：自动滚动拼接，录屏可暂停、剪辑和转为 GIF
+## Features
 
-## 快速开始
+- **Capture**: Finds windows and the elements in them. Enter a size, lock the ratio or set a delay. Saves PNG, WebP, JPEG and HEIC, and can keep HDR highlights.
+- **Pin**: Images, text and colors stay on the screen. Zoom, rotate, fade or click through them. They are back after a restart.
+- **Annotate**: Twelve tools with colors, fonts, widths and line styles. Select several at once, align them and change their order.
+- **Measure**: Shows spacing and sizes as you move, picks colors, checks contrast, and marks where a pinned design differs from what is below it.
+- **Translate the screen**: Translations cover the original text and keep its layout. Copy, pin or annotate the result.
+- **Recognize text**: Select and translate the text in a picture. Phone numbers, keys and other private details are redacted in one click.
+- **Read QR codes**: Shows what a code in the selection says, to copy or to open.
+- **History**: Step back through captures or search the text in them, and get the screen and the selection of that moment back to edit.
+- **Scrolling captures and recordings**: Joins long pages automatically. Recordings can be paused, trimmed and turned into GIFs.
 
-需要 macOS 15 或更高版本，构建需要 Xcode 26 和 Rust 1.100。
+Text recognition and translation run on your Mac. Nothing you capture is uploaded.
+
+## Getting started
+
+Requires macOS 15 or later on a Mac with Apple silicon.
+
+1. Download `Snipeek-<version>.zip` from the [latest release](https://github.com/kirklin/snipeek/releases/latest), unpack it and move Snipeek to the Applications folder.
+2. Open Snipeek. It is not notarized by Apple, so macOS blocks it the first time. Go to **System Settings > Privacy & Security** and click **Open Anyway**.
+3. Allow screen recording when asked. Snipeek runs in the menu bar, and `F1` captures the screen.
+
+Snipeek looks for a new version once a day and installs it when you quit. You can turn this off in **Settings > About**.
+
+To build it yourself, you need Xcode 26 and Rust 1.100:
 
 ```bash
 ./scripts/bundle.sh
 open target/Snipeek.app
 ```
 
-首次打开后，按提示开启录屏权限。Snipeek 在菜单栏中运行。
+## Documentation
 
-## 文档
+The app is in English and Chinese. The documentation is in Chinese for now.
 
-- [使用说明](docs/usage.md)：快捷键和各项操作
-- [开发说明](docs/development.md)：结构、测试和打包
+- [User guide](docs/usage.md): shortcuts and everything you can do
+- [Development](docs/development.md): structure, tests and packages
+
+## License
+
+[GPL-3.0](LICENSE)

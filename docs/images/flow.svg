@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 340" role="img" aria-label="一次截图的去向">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 340" role="img" aria-label="Where a capture goes">
 <style>
   .ink{fill:#18181b}.soft{fill:#71717a}.line{stroke:#d4d4d8;fill:none}.box{fill:#ffffff;stroke:#d4d4d8}
   .shade{fill:#e4e4e7}.lit{fill:#ffffff;stroke:#18181b}.bar{fill:#d4d4d8}.accent{stroke:#f5451f;fill:none}.accentink{fill:#f5451f}
@@ -27,33 +27,33 @@
 <circle cx="264" cy="122" r="3.5" class="lit"/>
 <circle cx="264" cy="166" r="3.5" class="lit"/>
 <circle cx="264" cy="210" r="3.5" class="lit"/>
-<text x="174" y="40" class="ink" text-anchor="middle" >定格的屏幕</text>
-<text x="174" y="286" class="soft small" text-anchor="middle" >选区可以随时再改</text>
+<text x="174" y="40" class="ink" text-anchor="middle" >The screen, held still</text>
+<text x="174" y="286" class="soft small" text-anchor="middle" >Adjust the selection at any time</text>
 <rect x="392" y="52" width="216" height="52" rx="6" class="box"/>
-<text x="408" y="73" class="ink" text-anchor="start" >标注</text>
-<text x="408" y="92" class="soft small" text-anchor="start" >线条、文字、序号、打码</text>
+<text x="408" y="73" class="ink" text-anchor="start" >Annotate</text>
+<text x="408" y="92" class="soft small" text-anchor="start" >Lines, text, numbers, redaction</text>
 <rect x="392" y="118" width="216" height="52" rx="6" class="box"/>
-<text x="408" y="139" class="ink" text-anchor="start" >测量</text>
-<text x="408" y="158" class="soft small" text-anchor="start" >间距、大小、颜色对比度</text>
+<text x="408" y="139" class="ink" text-anchor="start" >Measure</text>
+<text x="408" y="158" class="soft small" text-anchor="start" >Spacing, size, color contrast</text>
 <rect x="392" y="184" width="216" height="52" rx="6" class="box"/>
-<text x="408" y="205" class="ink" text-anchor="start" >识别文字</text>
-<text x="408" y="224" class="soft small" text-anchor="start" >选取、翻译、隐藏隐私信息</text>
+<text x="408" y="205" class="ink" text-anchor="start" >Recognize text</text>
+<text x="408" y="224" class="soft small" text-anchor="start" >Select, translate, redact</text>
 <path d="M324 160H358M358 78V210M358 78H392M358 144H392M358 210H392" class="line"/>
-<text x="500" y="40" class="ink" text-anchor="middle" >同一张画面上完成</text>
+<text x="500" y="40" class="ink" text-anchor="middle" >All on the same picture</text>
 <rect x="676" y="46" width="260" height="44" rx="6" class="box"/>
-<text x="692" y="73" class="ink" text-anchor="start" >剪贴板</text>
-<text x="920" y="73" class="soft small" text-anchor="end" >直接粘贴到其他应用</text>
+<text x="692" y="73" class="ink" text-anchor="start" >Clipboard</text>
+<text x="920" y="73" class="soft small" text-anchor="end" >Paste into other apps</text>
 <rect x="676" y="100" width="260" height="44" rx="6" class="box"/>
-<text x="692" y="127" class="ink" text-anchor="start" >文件</text>
-<text x="920" y="127" class="soft small" text-anchor="end" >保存到指定位置</text>
+<text x="692" y="127" class="ink" text-anchor="start" >File</text>
+<text x="920" y="127" class="soft small" text-anchor="end" >Saved where you choose</text>
 <rect x="676" y="154" width="260" height="44" rx="6" class="box"/>
-<text x="692" y="181" class="ink" text-anchor="start" >贴图</text>
-<text x="920" y="181" class="soft small" text-anchor="end" >浮在屏幕上，和界面对照</text>
+<text x="692" y="181" class="ink" text-anchor="start" >Pin</text>
+<text x="920" y="181" class="soft small" text-anchor="end" >Compare with what is below</text>
 <rect x="676" y="208" width="260" height="44" rx="6" class="box"/>
-<text x="692" y="235" class="ink" text-anchor="start" >历史记录</text>
-<text x="920" y="235" class="soft small" text-anchor="end" >用图里的文字找回</text>
+<text x="692" y="235" class="ink" text-anchor="start" >History</text>
+<text x="920" y="235" class="soft small" text-anchor="end" >Found by the text in it</text>
 <path d="M608 78H642M608 144H642M608 210H642M642 68V230M642 68H676M642 122H676M642 176H676M642 230H676" class="line"/>
-<text x="806" y="40" class="ink" text-anchor="middle" >去向</text>
+<text x="806" y="40" class="ink" text-anchor="middle" >Where it goes</text>
 <path d="M806 252V312H174V296" class="line" stroke-dasharray="4 4"/><path d="M170 302L174 296L178 302" class="line"/>
-<text x="490" y="330" class="soft small" text-anchor="middle" >从历史记录恢复当时的屏幕、选区和标注</text>
+<text x="490" y="330" class="soft small" text-anchor="middle" >Bring back the screen, the selection and the annotations</text>
 </svg>

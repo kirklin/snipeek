@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 340" role="img" aria-label="一次截图的去向">
+<style>
+  .ink{fill:#18181b}.soft{fill:#71717a}.line{stroke:#d4d4d8;fill:none}.box{fill:#ffffff;stroke:#d4d4d8}
+  .shade{fill:#e4e4e7}.lit{fill:#ffffff;stroke:#18181b}.bar{fill:#d4d4d8}.accent{stroke:#f5451f;fill:none}.accentink{fill:#f5451f}
+  text{font-family:-apple-system,"PingFang SC","Helvetica Neue",sans-serif;font-size:14px}
+  .small{font-size:12px}
+  @media (prefers-color-scheme: dark){
+    .ink{fill:#f4f4f5}.soft{fill:#a1a1aa}.line{stroke:#52525b}.box{fill:#18181b;stroke:#3f3f46}
+    .shade{fill:#27272a}.lit{fill:#18181b;stroke:#f4f4f5}.bar{fill:#52525b}
+  }</style>
+<rect x="24" y="60" width="300" height="200" rx="8" class="shade"/>
+<rect x="44" y="82" width="90" height="8" rx="2" class="bar"/>
+<rect x="44" y="100" width="60" height="8" rx="2" class="bar"/>
+<rect x="236" y="82" width="68" height="8" rx="2" class="bar"/>
+<rect x="236" y="100" width="50" height="8" rx="2" class="bar"/>
+<rect x="44" y="226" width="110" height="8" rx="2" class="bar"/>
+<rect x="236" y="226" width="60" height="8" rx="2" class="bar"/>
+<rect x="84" y="122" width="180" height="88" class="lit"/>
+<rect x="100" y="138" width="60" height="56" rx="4" class="bar"/><rect x="188" y="138" width="60" height="56" rx="4" class="bar"/>
+<path d="M160 166H188M160 161V171M188 161V171" class="accent" stroke-width="1.5"/>
+<text x="174" y="155" class="accentink small" text-anchor="middle" >28</text>
+<circle cx="84" cy="122" r="3.5" class="lit"/>
+<circle cx="84" cy="166" r="3.5" class="lit"/>
+<circle cx="84" cy="210" r="3.5" class="lit"/>
+<circle cx="174" cy="122" r="3.5" class="lit"/>
+<circle cx="174" cy="210" r="3.5" class="lit"/>
+<circle cx="264" cy="122" r="3.5" class="lit"/>
+<circle cx="264" cy="166" r="3.5" class="lit"/>
+<circle cx="264" cy="210" r="3.5" class="lit"/>
+<text x="174" y="40" class="ink" text-anchor="middle" >定格的屏幕</text>
+<text x="174" y="286" class="soft small" text-anchor="middle" >选区可以随时再改</text>
+<rect x="392" y="52" width="216" height="52" rx="6" class="box"/>
+<text x="408" y="73" class="ink" text-anchor="start" >标注</text>
+<text x="408" y="92" class="soft small" text-anchor="start" >线条、文字、序号、打码</text>
+<rect x="392" y="118" width="216" height="52" rx="6" class="box"/>
+<text x="408" y="139" class="ink" text-anchor="start" >测量</text>
+<text x="408" y="158" class="soft small" text-anchor="start" >间距、大小、颜色对比度</text>
+<rect x="392" y="184" width="216" height="52" rx="6" class="box"/>
+<text x="408" y="205" class="ink" text-anchor="start" >识别文字</text>
+<text x="408" y="224" class="soft small" text-anchor="start" >选取、翻译、隐藏隐私信息</text>
+<path d="M324 160H358M358 78V210M358 78H392M358 144H392M358 210H392" class="line"/>
+<text x="500" y="40" class="ink" text-anchor="middle" >同一张画面上完成</text>
+<rect x="676" y="46" width="260" height="44" rx="6" class="box"/>
+<text x="692" y="73" class="ink" text-anchor="start" >剪贴板</text>
+<text x="920" y="73" class="soft small" text-anchor="end" >直接粘贴到其他应用</text>
+<rect x="676" y="100" width="260" height="44" rx="6" class="box"/>
+<text x="692" y="127" class="ink" text-anchor="start" >文件</text>
+<text x="920" y="127" class="soft small" text-anchor="end" >保存到指定位置</text>
+<rect x="676" y="154" width="260" height="44" rx="6" class="box"/>
+<text x="692" y="181" class="ink" text-anchor="start" >贴图</text>
+<text x="920" y="181" class="soft small" text-anchor="end" >浮在屏幕上，和界面对照</text>
+<rect x="676" y="208" width="260" height="44" rx="6" class="box"/>
+<text x="692" y="235" class="ink" text-anchor="start" >历史记录</text>
+<text x="920" y="235" class="soft small" text-anchor="end" >用图里的文字找回</text>
+<path d="M608 78H642M608 144H642M608 210H642M642 68V230M642 68H676M642 122H676M642 176H676M642 230H676" class="line"/>
+<text x="806" y="40" class="ink" text-anchor="middle" >去向</text>
+<path d="M806 252V312H174V296" class="line" stroke-dasharray="4 4"/><path d="M170 302L174 296L178 302" class="line"/>
+<text x="490" y="330" class="soft small" text-anchor="middle" >从历史记录恢复当时的屏幕、选区和标注</text>
+</svg>
