@@ -4,7 +4,7 @@ use gpui::{
     AnyElement, App, ClickEvent, Div, Entity, Hsla, IntoElement, ParentElement, PathBuilder, Rgba,
     Stateful, Styled, Window, canvas, div, point, prelude::*, px,
 };
-use snipeek_core::annotation::{Color, Dash, Look, Order};
+use snipeek_core::annotation::{Color, Dash, Form, Look, Order};
 
 use crate::editor::{self, Editor, EditorHost};
 use crate::fonts::{self, Fonts};
@@ -61,7 +61,7 @@ fn picture_of(tool: Tool) -> Picture {
         Tool::Mosaic => return Picture::Mosaic,
         Tool::Blur => IconName::Droplet,
         Tool::Magnifier => IconName::ZoomIn,
-        Tool::Spotlight => IconName::Focus,
+        Tool::Spotlight => return Picture::Spotlight,
     };
     icon.into()
 }
@@ -73,6 +73,7 @@ fn size_name(tool: Tool) -> &'static str {
         Tool::Step | Tool::Magnifier => tr("大小", "Size"),
         Tool::Mosaic => tr("颗粒大小", "Block size"),
         Tool::Blur => tr("模糊程度", "Blur strength"),
+        Tool::Spotlight => tr("压暗程度", "Dimming"),
         _ => tr("粗细", "Thickness"),
     }
 }
@@ -239,6 +240,29 @@ pub fn looks<H: EditorHost>(editor: &Editor, host: &Entity<H>, cx: &App) -> Opti
                     host.editor().set_tool(Some(*other), window, cx)
                 });
             });
+            row.add(button, side);
+        }
+    }
+    if tool.has_form() && alike {
+        row.divide(cx);
+        for (form, id, round, hint) in [
+            (Form::Rectangle, "form", 0., tr("矩形", "Rectangle")),
+            (
+                Form::Rounded,
+                "rounded",
+                4.,
+                tr("圆角矩形", "Rounded rectangle"),
+            ),
+            (Form::Ellipse, "round", 6.5, tr("椭圆", "Ellipse")),
+        ] {
+            let chosen = look.form == form;
+            let outline = div()
+                .size(px(13.))
+                .rounded(px(round))
+                .border(px(1.5))
+                .border_color(theme.text);
+            let button = small_button(id, outline, hint, "", chosen, cx)
+                .on_click(set(Look { form, ..look }));
             row.add(button, side);
         }
     }
@@ -420,12 +444,16 @@ fn font_button(look: Look, is_open: bool, cx: &App) -> Stateful<Div> {
         .tooltip(|_, cx| hint_view(tr("字体", "Font").into(), "".into(), cx))
 }
 
-/// Sets the size of a tool. Small sizes, where a little matters, get more of the way.
+/// Sets the size of a tool. Small sizes, where a little matters, get more of the way, but shares of
+/// a hundred do not.
 fn slider<H: EditorHost>(tool: Tool, look: Look, host: &Entity<H>, cx: &App) -> impl IntoElement {
     const GRIP: f32 = 12.;
     let theme = Theme::get(cx);
     let (least, most, _) = tool.sizes().unwrap_or((0., 1., 0.));
-    let part = ((look.size - least) / (most - least)).clamp(0., 1.).sqrt();
+    let is_share = tool == Tool::Spotlight;
+    let bend = if is_share { 1. } else { 2. };
+    let part = ((look.size - least) / (most - least)).clamp(0., 1.);
+    let part = part.powf(1. / bend);
     let way = SLIDER - GRIP;
     let line = |width: f32, color| {
         div()
@@ -440,7 +468,7 @@ fn slider<H: EditorHost>(tool: Tool, look: Look, host: &Entity<H>, cx: &App) -> 
     let host = host.clone();
     let track = scrub("size-track", move |spot, _, cx| {
         let part = ((spot.x * SLIDER - GRIP / 2.) / way).clamp(0., 1.);
-        let size = least + (most - least) * part * part;
+        let size = least + (most - least) * part.powf(bend);
         // Whole and half points are enough.
         let size = if size < 8. {
             (size * 2.).round() / 2.
@@ -452,6 +480,7 @@ fn slider<H: EditorHost>(tool: Tool, look: Look, host: &Entity<H>, cx: &App) -> 
         });
     });
     let number = match look.size.fract() {
+        _ if is_share => format!("{:.0}%", look.size),
         0. => format!("{:.0}", look.size),
         _ => format!("{:.1}", look.size),
     };

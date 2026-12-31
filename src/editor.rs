@@ -8,7 +8,9 @@ use gpui::{
     Focusable, Keystroke, Modifiers, Pixels, Point, Render, Rgba, Size, Subscription, Window, div,
     fill, point, prelude::*, px, quad, rgba, size,
 };
-use snipeek_core::annotation::{Annotation, Color, Document, Handle, Look, Order, Shape, Style};
+use snipeek_core::annotation::{
+    Annotation, Color, Document, Form, Handle, Look, Order, Shape, Style, USUAL_SHADE,
+};
 use snipeek_core::color::ColorFormat;
 use snipeek_core::snap::{Guide, snap};
 use snipeek_core::text::{self, Font};
@@ -18,9 +20,9 @@ use snipeek_store::Settings;
 use crate::app::Snipeek;
 use crate::fonts::{self, Fonts, FontsEvent};
 use crate::palette::{KEPT, Palette, PaletteEvent};
-use crate::surface::{Surface, place};
+use crate::surface::{Surface, place, place_whole};
 use crate::text_input::{TextEvent, TextInput};
-use crate::tool::{COLORS, Tool, look_of, put_on};
+use crate::tool::{COLORS, Tool, look_of, put_on, shade_of};
 use crate::{loupe, theme, ui};
 
 type At = snipeek_core::Point;
@@ -111,6 +113,7 @@ pub struct Editor {
     adjusting: bool,
     pointer: At,
     drawn: HashMap<u64, Drawn>,
+    shade: Option<Shaded>,
     /// Whether a finger is used, which cannot aim as well as the mouse.
     pub by_finger: bool,
 }
@@ -122,13 +125,21 @@ struct Drawn {
     surface: Rc<Surface>,
 }
 
+/// What is dark around the spotlights, drawn once for all of them.
+struct Shaded {
+    of: Vec<Shape>,
+    in_one: bool,
+    strength: u8,
+    plain: Rc<Vec<Rect>>,
+    edges: Vec<(i32, i32, Rc<Surface>)>,
+}
+
 /// Everything needed to paint the marks once.
 pub struct Picture {
     /// What lies under the shade of a spotlight, and what lies over it.
     under: Vec<(i32, i32, Rc<Surface>)>,
     over: Vec<(i32, i32, Rc<Surface>)>,
-    lit: Vec<Rect>,
-    area: Rect,
+    shade: Option<(u8, Rc<Vec<Rect>>, Vec<(i32, i32, Rc<Surface>)>)>,
     frames: Vec<Rect>,
     handles: Vec<At>,
     guides: Vec<Guide>,
@@ -157,6 +168,7 @@ impl Editor {
             adjusting: false,
             pointer: At::default(),
             drawn: HashMap::new(),
+            shade: None,
             by_finger: false,
         }
     }
@@ -278,10 +290,18 @@ impl Editor {
                 put_on(item, &look, alike, scale);
             });
         }
+        self.share_shade(tool, &look);
         if done {
             self.settle(tool, cx);
         }
         cx.notify();
+    }
+
+    /// A picture has one shade for all of its spotlights, chosen or not.
+    fn share_shade(&mut self, tool: Tool, look: &Look) {
+        if tool == Tool::Spotlight {
+            self.document.shade(shade_of(look));
+        }
     }
 
     /// Ends a change of the look, which is kept for the next time.
@@ -524,6 +544,7 @@ impl Editor {
         let scale = self.base.scale;
         self.document
             .edit(id, |item| put_on(item, &look, true, scale));
+        self.share_shade(tool, &look);
         self.chosen = vec![id];
         if tool == Tool::Text {
             self.type_into(id, true, window, cx);
@@ -636,7 +657,11 @@ impl Editor {
                 radius: size,
                 zoom: 2.5,
             },
-            Tool::Spotlight | Tool::Select => Shape::Spotlight { rect },
+            Tool::Spotlight | Tool::Select => Shape::Spotlight {
+                rect,
+                form: Form::default(),
+                shade: USUAL_SHADE,
+            },
         }
     }
 
@@ -732,7 +757,7 @@ impl Editor {
             | Shape::Ellipse { rect }
             | Shape::Mosaic { rect, .. }
             | Shape::Blur { rect, .. }
-            | Shape::Spotlight { rect }
+            | Shape::Spotlight { rect, .. }
                 if keys.shift && !rect.is_empty() =>
             {
                 self.guides.clear();
@@ -762,7 +787,7 @@ impl Editor {
             | Shape::Ellipse { rect }
             | Shape::Mosaic { rect, .. }
             | Shape::Blur { rect, .. }
-            | Shape::Spotlight { rect } => {
+            | Shape::Spotlight { rect, .. } => {
                 let to = if keys.shift {
                     self.guides.clear();
                     square(from, at)
@@ -851,7 +876,7 @@ impl Editor {
             | Shape::Ellipse { rect }
             | Shape::Mosaic { rect, .. }
             | Shape::Blur { rect, .. }
-            | Shape::Spotlight { rect } => empty = rect.width < small && rect.height < small,
+            | Shape::Spotlight { rect, .. } => empty = rect.width < small && rect.height < small,
             Shape::Line { from, to, .. } | Shape::Arrow { from, to, .. } => {
                 empty = from.distance(*to) < small
             }
@@ -1044,8 +1069,9 @@ impl Editor {
         )
     }
 
-    /// Draws the marks that have changed. Call once for each frame.
-    pub fn picture(&mut self, window: &mut Window, cx: &mut App) -> Picture {
+    /// Draws the marks that have changed, on a picture whose pixels are `zoom` points wide. Call once
+    /// for each frame.
+    pub fn picture(&mut self, zoom: f32, window: &mut Window, cx: &mut App) -> Picture {
         let items = self.document.items();
         self.drawn.retain(|id, drawn| {
             let keep = items.iter().any(|item| item.id == *id);
@@ -1087,6 +1113,26 @@ impl Editor {
                 layers.push((drawn.x, drawn.y, drawn.surface.clone()));
             }
         }
+        let spotlights = render::spotlights(self.document.items());
+        let in_one = (zoom * window.scale_factor() - 1.).abs() > 0.001;
+        let is_drawn = match &self.shade {
+            Some(shade) => shade.of == spotlights && shade.in_one == in_one,
+            None => spotlights.is_empty(),
+        };
+        if !is_drawn {
+            self.drop_shade(window, cx);
+            self.shade = render::shade(&self.base, &spotlights, in_one).map(|shade| Shaded {
+                of: spotlights,
+                in_one,
+                strength: shade.strength,
+                plain: Rc::new(shade.plain),
+                edges: shade
+                    .edges
+                    .iter()
+                    .map(|edge| (edge.x, edge.y, Rc::new(Surface::new(&edge.image))))
+                    .collect(),
+            });
+        }
         let chosen = || self.chosen.iter().filter_map(|id| self.document.get(*id));
         let is_line =
             |item: &Annotation| matches!(item.shape, Shape::Line { .. } | Shape::Arrow { .. });
@@ -1117,8 +1163,10 @@ impl Editor {
         Picture {
             under,
             over,
-            lit: render::lit_parts(self.document.items()),
-            area: Rect::new(0., 0., self.base.width as f32, self.base.height as f32),
+            shade: self
+                .shade
+                .as_ref()
+                .map(|shade| (shade.strength, shade.plain.clone(), shade.edges.clone())),
             frames,
             handles,
             guides: self.guides.clone(),
@@ -1183,6 +1231,13 @@ impl Editor {
         for (_, drawn) in self.drawn.drain() {
             drawn.surface.release(window, cx);
         }
+        self.drop_shade(window, cx);
+    }
+
+    fn drop_shade(&mut self, window: &mut Window, cx: &mut App) {
+        for (_, _, surface) in self.shade.take().into_iter().flat_map(|shade| shade.edges) {
+            surface.release(window, cx);
+        }
     }
 }
 
@@ -1208,10 +1263,14 @@ impl Picture {
         };
         window.with_content_mask(Some(mask), |window| {
             self.under.iter().for_each(|part| layer(part, window));
-            if !self.lit.is_empty() {
-                let shade = rgba(u32::from(render::SPOTLIGHT_SHADE));
-                for part in render::shaded_parts(self.area, &self.lit) {
-                    window.paint_quad(fill(place(&part, origin, zoom), shade));
+            if let Some((strength, plain, edges)) = &self.shade {
+                let dark = rgba(u32::from(*strength));
+                for part in plain.iter() {
+                    let bounds = place_whole(part, origin, zoom, window);
+                    window.paint_quad(fill(bounds, dark));
+                }
+                for (x, y, surface) in edges {
+                    surface.paint_part((*x as f32, *y as f32), origin, zoom, window);
                 }
             }
             self.over.iter().for_each(|part| layer(part, window));

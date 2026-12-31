@@ -1,9 +1,10 @@
 //! The controls Snipeek is built from.
 
 use gpui::{
-    AnimationExt, AnyElement, AnyView, App, Bounds, BoxShadow, ClickEvent, Context, Div, ElementId,
-    FontWeight, Hsla, IntoElement, MouseButton, ParentElement, Render, RenderOnce, SharedString,
-    Stateful, Styled, TitlebarOptions, Window, canvas, div, fill, hsla, point, prelude::*, px,
+    AnimationExt, AnyElement, AnyView, App, BorderStyle, Bounds, BoxShadow, ClickEvent, Context,
+    Div, ElementId, FontWeight, Hsla, IntoElement, MouseButton, ParentElement, PathBuilder, Pixels,
+    Point, Render, RenderOnce, SharedString, Stateful, Styled, TitlebarOptions, Window, canvas,
+    div, fill, hsla, point, prelude::*, px, quad,
 };
 pub use lucide_icons::Icon as IconName;
 
@@ -27,6 +28,7 @@ pub fn icon(name: IconName, size: f32) -> Div {
 pub enum Picture {
     Icon(IconName),
     Mosaic,
+    Spotlight,
 }
 
 impl From<IconName> for Picture {
@@ -40,8 +42,67 @@ impl Picture {
         match self {
             Self::Icon(name) => icon(name, size),
             Self::Mosaic => mosaic(size),
+            Self::Spotlight => spotlight(size),
         }
     }
+}
+
+/// How wide the lines of the icons are, on a square of 16 points, which the pictures here are
+/// drawn on as well.
+const STROKE: f32 = 1.35;
+
+/// Paints on a square of 16 points that is shown in another size.
+fn drawing(
+    size: f32,
+    paint: impl Fn(&dyn Fn(f32, f32) -> Point<Pixels>, f32, Hsla, &mut Window) + 'static,
+) -> Div {
+    let zoom = size / 16.;
+    let picture = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let color = window.text_style().color;
+            let at = |x: f32, y: f32| bounds.origin + point(px(x * zoom), px(y * zoom));
+            paint(&at, zoom, color, window);
+        },
+    );
+    div().size(px(size)).flex_none().child(picture.size_full())
+}
+
+/// A picture that is bright in the middle and dim around that.
+fn spotlight(size: f32) -> Div {
+    drawing(size, |at, zoom, color, window| {
+        let frame = Bounds::from_corners(at(1.4, 1.4), at(14.6, 14.6));
+        let mut dim = PathBuilder::fill();
+        let round = |radius: f32| point(px(radius * zoom), px(radius * zoom));
+        let corner = round(2.4);
+        dim.move_to(at(4.4, 2.));
+        for (from, to) in [
+            (at(11.6, 2.), at(14., 4.4)),
+            (at(14., 11.6), at(11.6, 14.)),
+            (at(4.4, 14.), at(2., 11.6)),
+            (at(2., 4.4), at(4.4, 2.)),
+        ] {
+            dim.line_to(from);
+            dim.arc_to(corner, px(0.), false, true, to);
+        }
+        dim.close();
+        // The two halves of the light.
+        dim.move_to(at(4.7, 8.));
+        dim.arc_to(round(3.3), px(0.), false, true, at(11.3, 8.));
+        dim.arc_to(round(3.3), px(0.), false, true, at(4.7, 8.));
+        dim.close();
+        if let Ok(dim) = dim.build() {
+            window.paint_path(dim, color.opacity(0.38));
+        }
+        window.paint_quad(quad(
+            frame,
+            px(3. * zoom),
+            gpui::transparent_black(),
+            px(STROKE * zoom),
+            color,
+            BorderStyle::Solid,
+        ));
+    })
 }
 
 /// How strong the blocks of the mosaic are, which look like a picture that was made coarse.

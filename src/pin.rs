@@ -964,8 +964,8 @@ impl Render for Tools {
 
 impl Render for Pin {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let picture = self.editor.picture(window, cx);
         let (surface, zoom) = (self.surface.clone(), self.scale());
+        let picture = self.editor.picture(zoom, window, cx);
         let image = &self.editor.base;
         let whole = Rect::new(0., 0., image.width as f32, image.height as f32);
         let compared = self

@@ -77,6 +77,21 @@ impl Surface {
         }
     }
 
+    /// Draws a part that begins at `x`, `y` of the picture at `origin`, on whole pixels of the screen
+    /// like everything placed with [`place_whole`].
+    pub fn paint_part(
+        &self,
+        (x, y): (f32, f32),
+        origin: Point<Pixels>,
+        zoom: f32,
+        window: &mut Window,
+    ) {
+        for (area, image) in &self.pieces {
+            let bounds = place_whole(&area.translate(x, y), origin, zoom, window);
+            let _ = window.paint_image(bounds, bounds, Corners::default(), image.clone(), 0, false);
+        }
+    }
+
     /// Frees the memory of the graphics card, which happens only when asked for.
     pub fn release(&self, window: &mut Window, cx: &mut App) {
         for (_, image) in &self.pieces {
@@ -90,6 +105,23 @@ pub fn locate(at: Point<Pixels>, origin: Point<Pixels>, zoom: f32) -> snipeek_co
     snipeek_core::Point::new(
         (at.x - origin.x).as_f32() / zoom,
         (at.y - origin.y).as_f32() / zoom,
+    )
+}
+
+/// Like [`place`], on the nearest whole pixels of the screen. Between areas that end inside of a
+/// pixel there would be a faint line.
+pub fn place_whole(
+    area: &Rect,
+    origin: Point<Pixels>,
+    zoom: f32,
+    window: &Window,
+) -> Bounds<Pixels> {
+    let scale = window.scale_factor();
+    let whole = |at: Pixels| px((at.as_f32() * scale).round() / scale);
+    let bounds = place(area, origin, zoom);
+    Bounds::from_corners(
+        point(whole(bounds.left()), whole(bounds.top())),
+        point(whole(bounds.right()), whole(bounds.bottom())),
     )
 }
 

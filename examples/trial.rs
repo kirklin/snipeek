@@ -19,7 +19,7 @@ use snipeek::preferences;
 use snipeek::surface::Surface;
 use snipeek::theme::Theme;
 use snipeek::{countdown, float, gallery, long, pin, recorder, thumbnail, touch, trim};
-use snipeek_core::annotation::{Annotation, Shape, Style};
+use snipeek_core::annotation::{Annotation, Form, Shape, Style, USUAL_SHADE};
 use snipeek_core::ocr::{TextLine, Unit, split_units};
 use snipeek_core::text::Font;
 use snipeek_core::{Bitmap, Point, Rect, render};
@@ -120,9 +120,21 @@ async fn step(line: &str, folder: &std::path::Path, cx: &mut AsyncApp) -> Result
             cx.update(|cx| overlay::open(mode, vec![shot], windows(), cx));
             None
         }
+        // A picture on the screen, or with `pin spotlight` one that is dark around a round part.
         "pin" => {
             let at = Point::new(FRAME.x, FRAME.y + 200.);
-            cx.update(|cx| pin::open_at(card().unwrap(), Vec::new(), at, cx));
+            let spotlight = Annotation {
+                id: 0,
+                shape: Shape::Spotlight {
+                    rect: Rect::new(60., 60., 401., 241.),
+                    form: Form::Ellipse,
+                    shade: USUAL_SHADE,
+                },
+                style: Style::default(),
+            };
+            let marks = rest.contains(&"spotlight").then_some(spotlight);
+            let marks = marks.into_iter().collect();
+            cx.update(|cx| pin::open_at(card().unwrap(), marks, at, cx));
             None
         }
         // What shows after a capture, without anything being copied: `thumbnail` or, for a file

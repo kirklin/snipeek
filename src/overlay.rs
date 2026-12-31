@@ -1983,7 +1983,7 @@ impl Render for Overlay {
             ..SHADE
         };
         let shaded = self.mode != Mode::Measure;
-        let picture = self.editor.picture(window, cx);
+        let picture = self.editor.picture(zoom, window, cx);
         let surface = self.surface.clone();
         let (phase, selection) = (self.phase, self.selection);
         let chosen: Vec<Rect> = self

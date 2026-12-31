@@ -27,6 +27,23 @@ impl Dash {
     }
 }
 
+/// The outline of a spotlight.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Form {
+    #[default]
+    Rectangle,
+    Rounded,
+    Ellipse,
+}
+
+/// How dark it gets around spotlights that do not say it, which all once were.
+pub const USUAL_SHADE: u8 = 140;
+
+fn usual_shade() -> u8 {
+    USUAL_SHADE
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Style {
     /// Its last part is how opaque the whole mark is.
@@ -55,6 +72,8 @@ pub struct Look {
     pub double: bool,
     #[serde(default, skip_serializing_if = "Font::is_usual")]
     pub font: Font,
+    #[serde(default)]
+    pub form: Form,
 }
 
 /// What a mark looks like and where it is, in image pixels.
@@ -118,6 +137,11 @@ pub enum Shape {
     /// Darkens everything outside all spotlights.
     Spotlight {
         rect: Rect,
+        #[serde(default)]
+        form: Form,
+        /// How dark it gets, from 0 to 255. One picture has one shade, the darkest of all.
+        #[serde(default = "usual_shade")]
+        shade: u8,
     },
 }
 
@@ -279,7 +303,7 @@ impl Annotation {
             | Shape::Ellipse { rect }
             | Shape::Mosaic { rect, .. }
             | Shape::Blur { rect, .. }
-            | Shape::Spotlight { rect } => *rect,
+            | Shape::Spotlight { rect, .. } => *rect,
             Shape::Line { from, to, bend } | Shape::Arrow { from, to, bend } => {
                 around(&curve(*from, *to, *bend))
             }
@@ -306,9 +330,9 @@ impl Annotation {
         let half = self.style.width / 2. + 1.;
         match &self.shape {
             Shape::Rectangle { rect, .. } | Shape::Ellipse { rect } => grow(rect, half),
-            Shape::Mosaic { rect, .. } | Shape::Blur { rect, .. } | Shape::Spotlight { rect } => {
-                *rect
-            }
+            Shape::Mosaic { rect, .. }
+            | Shape::Blur { rect, .. }
+            | Shape::Spotlight { rect, .. } => *rect,
             Shape::Line { .. } => grow(&self.frame(), half),
             Shape::Arrow { .. } => grow(&self.frame(), self.style.width * 2.5 + 2.),
             Shape::Pen { points } => grow(&around(points), half),
@@ -370,7 +394,15 @@ impl Annotation {
                 point.distance(*lens) <= radius + reach
                     || point.distance(*source) <= radius / zoom + reach
             }
-            Shape::Spotlight { rect } => {
+            Shape::Spotlight {
+                rect,
+                form: Form::Ellipse,
+                ..
+            } => {
+                in_ellipse(&grow(rect, tolerance), point)
+                    && !in_ellipse(&shrink(rect, tolerance), point)
+            }
+            Shape::Spotlight { rect, .. } => {
                 grow(rect, tolerance).contains(point) && !shrink(rect, tolerance).contains(point)
             }
             _ => grow(&self.bounds(), tolerance).contains(point),
@@ -401,7 +433,7 @@ impl Annotation {
             | Shape::Ellipse { rect }
             | Shape::Mosaic { rect, .. }
             | Shape::Blur { rect, .. }
-            | Shape::Spotlight { rect } => *rect = rect.translate(dx, dy),
+            | Shape::Spotlight { rect, .. } => *rect = rect.translate(dx, dy),
             Shape::Line { from, to, .. } | Shape::Arrow { from, to, .. } => {
                 shift(from);
                 shift(to);
@@ -431,7 +463,7 @@ impl Annotation {
             | Shape::Ellipse { rect }
             | Shape::Mosaic { rect, .. }
             | Shape::Blur { rect, .. }
-            | Shape::Spotlight { rect } => Handle::CORNERS_AND_SIDES
+            | Shape::Spotlight { rect, .. } => Handle::CORNERS_AND_SIDES
                 .map(|handle| (handle, handle.position(rect)))
                 .to_vec(),
             Shape::Line { from, to, bend } | Shape::Arrow { from, to, bend } => vec![
@@ -450,7 +482,7 @@ impl Annotation {
             | Shape::Ellipse { rect }
             | Shape::Mosaic { rect, .. }
             | Shape::Blur { rect, .. }
-            | Shape::Spotlight { rect } => *rect = handle.resize(rect, to),
+            | Shape::Spotlight { rect, .. } => *rect = handle.resize(rect, to),
             Shape::Line {
                 from,
                 to: end,
@@ -538,6 +570,15 @@ impl Document {
     pub fn edit(&mut self, id: u64, change: impl FnOnce(&mut Annotation)) {
         if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
             change(item);
+        }
+    }
+
+    /// Gives all spotlights the same shade, as a picture has only one.
+    pub fn shade(&mut self, new: u8) {
+        for item in &mut self.items {
+            if let Shape::Spotlight { shade, .. } = &mut item.shape {
+                *shade = new;
+            }
         }
     }
 

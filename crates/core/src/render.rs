@@ -2,16 +2,16 @@
 
 use anyhow::{Context, Result};
 use tiny_skia::{
-    FillRule, FilterQuality, LineCap, LineJoin, Paint, Path, PathBuilder, Pattern, Pixmap,
-    PixmapPaint, PixmapRef, SpreadMode, Stroke, StrokeDash, Transform,
+    BlendMode, FillRule, FilterQuality, LineCap, LineJoin, Paint, Path, PathBuilder, Pattern,
+    Pixmap, PixmapPaint, PixmapRef, SpreadMode, Stroke, StrokeDash, Transform,
 };
 
-use crate::annotation::{Annotation, Color, Dash, Shape, Style, curve, grow};
+use crate::annotation::{Annotation, Color, Dash, Form, Shape, Style, curve, grow};
 use crate::text::{self, Font};
 use crate::{Bitmap, Point, Rect};
 
-/// How dark it gets outside the spotlights, from 0 to 255.
-pub const SPOTLIGHT_SHADE: u8 = 140;
+/// How round the corners of a rounded spotlight are, in points.
+const SPOTLIGHT_RADIUS: f32 = 12.;
 const HIGHLIGHTER_ALPHA: u8 = 96;
 
 /// A mark drawn on its own, to lay over the image at `x`, `y`.
@@ -173,25 +173,136 @@ pub fn shaded_parts(area: Rect, lit: &[Rect]) -> Vec<Rect> {
     parts
 }
 
-pub fn lit_parts(items: &[Annotation]) -> Vec<Rect> {
-    let lit = |item: &Annotation| match item.shape {
-        Shape::Spotlight { rect } => Some(rect),
-        _ => None,
-    };
-    items.iter().filter_map(lit).collect()
+/// What darkens a picture around its spotlights.
+pub struct Shade {
+    /// How dark it gets, from 0 to 255.
+    pub strength: u8,
+    /// Where it is just dark, which is most of the picture.
+    pub plain: Vec<Rect>,
+    /// What lies along round edges.
+    pub edges: Vec<Sprite>,
 }
 
-/// The shade around all spotlights, or nothing when there are none.
-fn spotlights(base: &Bitmap, items: &[Annotation]) -> Option<Sprite> {
-    let lit = lit_parts(items);
-    if lit.is_empty() {
-        return None;
+/// The spotlights among some marks.
+pub fn spotlights(items: &[Annotation]) -> Vec<Shape> {
+    let is_spotlight = |item: &&Annotation| matches!(item.shape, Shape::Spotlight { .. });
+    let spotlights = items.iter().filter(is_spotlight);
+    spotlights.map(|item| item.shape.clone()).collect()
+}
+
+/// The shade around all spotlights, or nothing when there are none. A picture that is shown in
+/// another size gets all of it `in_one` piece if any of it is round, as pieces that are scaled do not
+/// quite meet.
+pub fn shade(base: &Bitmap, spotlights: &[Shape], in_one: bool) -> Option<Shade> {
+    let spots: Vec<_> = spotlights
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Spotlight { rect, form, shade } => Some((whole(rect), *form, *shade)),
+            _ => None,
+        })
+        .collect();
+    let strength = spots.iter().map(|(_, _, shade)| *shade).max()?;
+    let radius = SPOTLIGHT_RADIUS * base.scale;
+    let (mut lit, mut round) = (Vec::new(), Vec::new());
+    for (rect, form, _) in &spots {
+        let (inner, edges) = round_edges(rect, *form, radius);
+        lit.extend(inner);
+        round.extend(edges.iter().filter_map(|edge| pixel_area(edge, base)));
     }
+    let all = Rect::new(0., 0., base.width as f32, base.height as f32);
+    if in_one && !round.is_empty() {
+        round = vec![all];
+    }
+    lit.extend(&round);
+    let outlines: Vec<Path> = spots
+        .iter()
+        .filter_map(|(rect, form, _)| match form {
+            Form::Rectangle => Some(PathBuilder::from_rect(skia(rect)?)),
+            Form::Rounded => rounded(rect, radius),
+            Form::Ellipse => PathBuilder::from_oval(skia(rect)?),
+        })
+        .collect();
+    let edge = |(index, area): (usize, &Rect)| {
+        let mut target = Pixmap::new(area.width as u32, area.height as u32)?;
+        target.fill(tiny_skia::Color::from_rgba8(0, 0, 0, strength));
+        let at = Transform::from_translate(-area.x, -area.y);
+        let light = Paint {
+            blend_mode: BlendMode::DestinationOut,
+            ..paint([0, 0, 0, 255])
+        };
+        for outline in &outlines {
+            target.fill_path(outline, &light, FillRule::Winding, at, None);
+        }
+        // Where two of these meet, the first one is dark enough.
+        for before in &round[..index] {
+            let shared = before.intersect(area);
+            if !shared.is_empty() {
+                target.fill_rect(skia(&shared)?, &light, at, None);
+            }
+        }
+        let image = Bitmap::new(target.width(), target.height(), base.scale, target.take()).ok()?;
+        Some(Sprite {
+            x: area.x as i32,
+            y: area.y as i32,
+            image,
+        })
+    };
+    Some(Shade {
+        strength,
+        plain: shaded_parts(all, &lit),
+        edges: round.iter().enumerate().filter_map(edge).collect(),
+    })
+}
+
+/// The whole pixels nearest to a rectangle. Between parts that end inside of a pixel there would be
+/// a lighter line.
+fn whole(rect: &Rect) -> Rect {
+    Rect::from_corners(
+        Point::new(rect.x.round(), rect.y.round()),
+        Point::new(rect.right().round(), rect.bottom().round()),
+    )
+}
+
+/// Splits a spotlight into parts that are lit all over and strips of whole pixels along what is
+/// round about it.
+fn round_edges(rect: &Rect, form: Form, radius: f32) -> (Vec<Rect>, Vec<Rect>) {
+    let (across, down) = match form {
+        Form::Rectangle => return (vec![*rect], Vec::new()),
+        Form::Rounded => (0., radius.min(rect.width / 2.).min(rect.height / 2.)),
+        // The largest rectangle inside an ellipse leaves this much on each side.
+        Form::Ellipse => (rect.width * 0.1465, rect.height * 0.1465),
+    };
+    let (top, bottom) = ((rect.y + down).ceil(), (rect.bottom() - down).floor());
+    let (left, right) = match form {
+        Form::Ellipse => ((rect.x + across).ceil(), (rect.right() - across).floor()),
+        _ => (rect.x, rect.right()),
+    };
+    if bottom <= top || right <= left {
+        return (Vec::new(), vec![*rect]);
+    }
+    let part = |x: f32, y: f32, right: f32, bottom: f32| Rect::new(x, y, right - x, bottom - y);
+    let mut edges = vec![
+        part(rect.x, rect.y, rect.right(), top),
+        part(rect.x, bottom, rect.right(), rect.bottom()),
+    ];
+    if form == Form::Ellipse {
+        edges.push(part(rect.x, top, left, bottom));
+        edges.push(part(right, top, rect.right(), bottom));
+    }
+    (vec![part(left, top, right, bottom)], edges)
+}
+
+/// All of the shade around the spotlights in one picture.
+fn shaded(base: &Bitmap, items: &[Annotation]) -> Option<Sprite> {
+    let shade = shade(base, &spotlights(items), false)?;
     let mut target = Pixmap::new(base.width, base.height)?;
-    let area = Rect::new(0., 0., base.width as f32, base.height as f32);
-    for part in shaded_parts(area, &lit) {
-        let shade = paint([0, 0, 0, SPOTLIGHT_SHADE]);
-        target.fill_rect(skia(&part)?, &shade, Transform::identity(), None);
+    for part in &shade.plain {
+        let dark = paint([0, 0, 0, shade.strength]);
+        target.fill_rect(skia(part)?, &dark, Transform::identity(), None);
+    }
+    for Sprite { x, y, image } in &shade.edges {
+        let (image, paint) = (view(image)?, PixmapPaint::default());
+        target.draw_pixmap(*x, *y, image, &paint, Transform::identity(), None);
     }
     let image = Bitmap::new(target.width(), target.height(), base.scale, target.take()).ok()?;
     Some(Sprite { x: 0, y: 0, image })
@@ -207,7 +318,7 @@ pub fn flatten(base: &Bitmap, items: &[Annotation]) -> Result<Bitmap> {
     let (under, over): (Vec<_>, Vec<_>) = items.iter().partition(|item| item.shape.covers());
     let under = under.into_iter().filter_map(|item| sprite(base, item));
     let over = over.into_iter().filter_map(|item| sprite(base, item));
-    for sprite in under.chain(spotlights(base, items)).chain(over) {
+    for sprite in under.chain(shaded(base, items)).chain(over) {
         let image = view(&sprite.image).context("an empty mark")?;
         let paint = PixmapPaint::default();
         target.draw_pixmap(
@@ -611,6 +722,7 @@ fn magnify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::annotation::USUAL_SHADE;
 
     const RED: Style = Style {
         color: [255, 0, 0, 255],
@@ -655,6 +767,8 @@ mod tests {
         };
         let lit = Shape::Spotlight {
             rect: Rect::new(0., 0., 10., 10.),
+            form: Form::Rectangle,
+            shade: USUAL_SHADE,
         };
         let hidden = Shape::Mosaic {
             rect: Rect::new(20., 20., 10., 10.),
@@ -878,6 +992,8 @@ mod tests {
             item(
                 Shape::Spotlight {
                     rect: Rect::new(x, 10., 30., 30.),
+                    form: Form::Rectangle,
+                    shade: USUAL_SHADE,
                 },
                 RED,
             )
@@ -886,6 +1002,96 @@ mod tests {
         assert_eq!(image.pixel(20, 25), Some([255; 4]));
         assert_eq!(image.pixel(75, 25), Some([255; 4]));
         assert_eq!(image.pixel(48, 25), Some([115, 115, 115, 255]));
+    }
+
+    #[test]
+    fn round_spotlights_are_dark_in_their_corners() {
+        let spot = |rect, form, shade| item(Shape::Spotlight { rect, form, shade }, RED);
+        let gray = |shade: u8| [255 - shade, 255 - shade, 255 - shade, 255];
+        for form in [Form::Rounded, Form::Ellipse] {
+            // Not on whole pixels, and partly off the picture.
+            for rect in [
+                Rect::new(20.4, 10.7, 80.3, 60.9),
+                Rect::new(-20., 30.5, 70., 90.),
+                Rect::new(40.2, 40.2, 5.1, 3.3),
+            ] {
+                let image = flatten(&white(120, 100), &[spot(rect, form, 200)]).unwrap();
+                let (x, y) = (rect.x + rect.width / 2., rect.y + rect.height / 2.);
+                assert_eq!(image.pixel(x as u32, y as u32), Some([255; 4]), "{rect:?}");
+                assert_eq!(image.pixel(110, 5), Some(gray(200)));
+                if rect.width > 50. {
+                    let corner = (rect.right() as u32 - 1, rect.y as u32 + 1);
+                    let corner = image.pixel(corner.0, corner.1);
+                    assert_eq!(corner, Some(gray(200)), "{form:?} {rect:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn spotlights_that_overlap_have_one_shade_without_seams() {
+        let forms = [Form::Rectangle, Form::Rounded, Form::Ellipse];
+        for (first, second) in forms
+            .iter()
+            .flat_map(|a| forms.iter().map(move |b| (*a, *b)))
+        {
+            let (a, b) = (
+                Rect::new(10.3, 8.6, 70.5, 50.),
+                Rect::new(45., 25.2, 60., 61.7),
+            );
+            let spot = |rect, form, shade| item(Shape::Spotlight { rect, form, shade }, RED);
+            let items = [spot(a, first, 90), spot(b, second, 160)];
+            let image = flatten(&white(120, 100), &items).unwrap();
+            // As if the shade was one sheet from which the light cuts its outlines.
+            let mut sheet = Pixmap::new(120, 100).unwrap();
+            sheet.fill(tiny_skia::Color::from_rgba8(0, 0, 0, 160));
+            for (rect, form) in [(a, first), (b, second)] {
+                let rect = whole(&rect);
+                let outline = match form {
+                    Form::Rectangle => PathBuilder::from_rect(skia(&rect).unwrap()),
+                    Form::Rounded => rounded(&rect, SPOTLIGHT_RADIUS * image.scale).unwrap(),
+                    Form::Ellipse => PathBuilder::from_oval(skia(&rect).unwrap()).unwrap(),
+                };
+                let light = Paint {
+                    blend_mode: BlendMode::DestinationOut,
+                    ..paint([0, 0, 0, 255])
+                };
+                let at = Transform::identity();
+                sheet.fill_path(&outline, &light, FillRule::Winding, at, None);
+            }
+            for (index, pixel) in sheet.pixels().iter().enumerate() {
+                let (x, y) = (index as u32 % 120, index as u32 / 120);
+                let found = image.pixel(x, y).unwrap()[0];
+                // A curve is not cut into the same steps everywhere.
+                let off = found.abs_diff(255 - pixel.alpha());
+                assert!(
+                    off <= 20,
+                    "{first:?} {second:?} at {x} {y}: {found} for {}",
+                    255 - pixel.alpha()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_shade_in_one_piece_is_the_same() {
+        let base = white(120, 100);
+        let spot = |form| Shape::Spotlight {
+            rect: Rect::new(20., 10., 70., 60.),
+            form,
+            shade: 90,
+        };
+        // There is nothing to join around a rectangle.
+        let plain = shade(&base, &[spot(Form::Rectangle)], true).unwrap();
+        assert_eq!((plain.plain.is_empty(), plain.edges.len()), (false, 0));
+        let one = shade(&base, &[spot(Form::Ellipse)], true).unwrap();
+        assert_eq!((one.plain.len(), one.edges.len()), (0, 1));
+        let sheet = &one.edges[0].image;
+        let pieces = flatten(&base, &[item(spot(Form::Ellipse), RED)]).unwrap();
+        for (x, y) in [(0, 0), (119, 99), (21, 11), (55, 40), (88, 12), (20, 40)] {
+            let (dark, seen) = (sheet.pixel(x, y).unwrap(), pieces.pixel(x, y).unwrap());
+            assert!((255 - dark[3]).abs_diff(seen[0]) <= 20, "{x} {y}");
+        }
     }
 
     #[test]

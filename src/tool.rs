@@ -1,6 +1,6 @@
 //! What marks can be drawn with, and what can be set for each.
 
-use snipeek_core::annotation::{Annotation, Color, Dash, Look, Shape};
+use snipeek_core::annotation::{Annotation, Color, Dash, Form, Look, Shape};
 use snipeek_core::text::Font;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -21,7 +21,7 @@ pub enum Tool {
 }
 
 /// The tools as they stand in the toolbar. Those that share a button do much the same.
-pub const GROUPS: [&[Tool]; 8] = [
+pub const GROUPS: [&[Tool]; 9] = [
     &[Tool::Select],
     &[Tool::Rectangle, Tool::Ellipse],
     &[Tool::Arrow, Tool::Line],
@@ -29,7 +29,8 @@ pub const GROUPS: [&[Tool]; 8] = [
     &[Tool::Text],
     &[Tool::Step],
     &[Tool::Mosaic, Tool::Blur],
-    &[Tool::Magnifier, Tool::Spotlight],
+    &[Tool::Magnifier],
+    &[Tool::Spotlight],
 ];
 
 pub const COLORS: [Color; 6] = [
@@ -146,6 +147,11 @@ impl Tool {
         self == Self::Text
     }
 
+    /// Whether its outline can be chosen.
+    pub fn has_form(self) -> bool {
+        self == Self::Spotlight
+    }
+
     pub fn has_two_heads(self) -> bool {
         self == Self::Arrow
     }
@@ -162,7 +168,9 @@ impl Tool {
     /// The least and the most of its size, in points, and what it starts with.
     pub fn sizes(self) -> Option<(f32, f32, f32)> {
         match self {
-            Self::Select | Self::Spotlight => None,
+            Self::Select => None,
+            // How much darker it gets around it, in percent.
+            Self::Spotlight => Some((10., 90., 55.)),
             Self::Text => Some((10., 96., 20.)),
             Self::Step => Some((16., 80., 28.)),
             Self::Mosaic => Some((4., 40., 10.)),
@@ -182,6 +190,7 @@ impl Tool {
             dash: Dash::Solid,
             double: false,
             font: Font::default(),
+            form: Form::default(),
         }
     }
 
@@ -191,6 +200,7 @@ impl Tool {
             return size;
         };
         let step = match size {
+            _ if self == Self::Spotlight => 5.,
             size if size < 8. => 0.5,
             size if size < 32. => 1.,
             _ => 4.,
@@ -203,10 +213,11 @@ impl Tool {
 /// How the mark at hand looks, with sizes in points.
 pub fn look_of(item: &Annotation, scale: f32) -> Look {
     let size = match item.shape {
-        Shape::Text { size, .. } | Shape::Step { size, .. } => size,
-        Shape::Mosaic { block, .. } => block,
-        Shape::Blur { radius, .. } | Shape::Magnifier { radius, .. } => radius,
-        _ => item.style.width,
+        Shape::Text { size, .. } | Shape::Step { size, .. } => size / scale,
+        Shape::Mosaic { block, .. } => block / scale,
+        Shape::Blur { radius, .. } | Shape::Magnifier { radius, .. } => radius / scale,
+        Shape::Spotlight { shade, .. } => (f32::from(shade) / 2.55).round(),
+        _ => item.style.width / scale,
     };
     let filled = match item.shape {
         Shape::Text { background, .. } => background,
@@ -216,14 +227,24 @@ pub fn look_of(item: &Annotation, scale: f32) -> Look {
         Shape::Text { font, .. } => font,
         _ => Font::default(),
     };
+    let form = match item.shape {
+        Shape::Spotlight { form, .. } => form,
+        _ => Form::default(),
+    };
     Look {
         color: item.style.color,
-        size: size / scale,
+        size,
         filled,
         dash: item.style.dash,
         double: item.style.double,
         font,
+        form,
     }
+}
+
+/// How dark the look of a spotlight makes it around that, from 0 to 255.
+pub fn shade_of(look: &Look) -> u8 {
+    (look.size.clamp(0., 100.) * 2.55).round() as u8
 }
 
 /// Changes how a mark looks as far as its kind allows. Sizes and fonts are only passed on to marks
@@ -257,7 +278,9 @@ pub fn put_on(item: &mut Annotation, look: &Look, alike: bool, scale: f32) {
         | Shape::Mosaic { block: old, .. }
         | Shape::Blur { radius: old, .. }
         | Shape::Magnifier { radius: old, .. } => *old = size,
-        Shape::Spotlight { .. } => {}
+        Shape::Spotlight { form, shade, .. } => {
+            (*form, *shade) = (look.form, shade_of(look));
+        }
         _ => item.style.width = size,
     }
 }
@@ -266,7 +289,7 @@ pub fn put_on(item: &mut Annotation, look: &Look, alike: bool, scale: f32) {
 mod tests {
     use std::collections::HashSet;
 
-    use snipeek_core::annotation::Style;
+    use snipeek_core::annotation::{Style, USUAL_SHADE};
     use snipeek_core::{Point, Rect};
 
     use super::*;
@@ -289,6 +312,7 @@ mod tests {
             dash: Dash::Dotted,
             double: true,
             font: Font::named("Georgia"),
+            form: Form::Ellipse,
         };
         let mut arrow = Annotation {
             id: 0,
@@ -308,6 +332,7 @@ mod tests {
             Look {
                 filled: false,
                 font: Font::default(),
+                form: Form::Rectangle,
                 ..look
             }
         );
@@ -342,6 +367,34 @@ mod tests {
         assert_eq!(Tool::Arrow.next_size(usual, true), usual + 0.5);
         assert_eq!(Tool::Arrow.next_size(most, true), most);
         assert_eq!(Tool::Arrow.next_size(least, false), least);
-        assert_eq!(Tool::Spotlight.next_size(0., true), 0.);
+        assert_eq!(Tool::Select.next_size(0., true), 0.);
+        assert_eq!(Tool::Spotlight.next_size(90., true), 90.);
+    }
+
+    #[test]
+    fn a_spotlight_keeps_its_outline_and_its_shade() {
+        let mut spot = Annotation {
+            id: 0,
+            shape: Shape::Spotlight {
+                rect: Rect::default(),
+                form: Form::Rectangle,
+                shade: USUAL_SHADE,
+            },
+            style: Style::default(),
+        };
+        // Those from before there was a choice look as they did.
+        let usual = Tool::Spotlight.default_look();
+        assert_eq!(look_of(&spot, 2.).size, usual.size);
+        assert_eq!(shade_of(&usual), USUAL_SHADE);
+        for percent in 10..=90 {
+            let look = Look {
+                size: percent as f32,
+                form: Form::Ellipse,
+                ..usual
+            };
+            put_on(&mut spot, &look, true, 2.);
+            let back = look_of(&spot, 2.);
+            assert_eq!((back.size, back.form), (look.size, look.form));
+        }
     }
 }

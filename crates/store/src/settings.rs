@@ -266,6 +266,7 @@ mod tests {
             dash: Default::default(),
             double: false,
             font: Font::named("Georgia"),
+            form: Default::default(),
         };
         settings.fonts.push(look.font);
         settings.looks.insert("arrow".into(), look);
