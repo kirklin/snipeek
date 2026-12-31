@@ -16,7 +16,8 @@ use objc2_core_image::{
 };
 use objc2_foundation::{NSDictionary, NSNumber, NSString};
 use objc2_image_io::{
-    kCGImageDestinationLossyCompressionQuality, kCGImagePropertyDPIHeight, kCGImagePropertyDPIWidth,
+    CGImageSource, kCGImageAuxiliaryDataTypeISOGainMap, kCGImageDestinationLossyCompressionQuality,
+    kCGImagePropertyDPIHeight, kCGImagePropertyDPIWidth,
 };
 use snipeek_core::Bitmap;
 use snipeek_core::glow::Glow;
@@ -112,67 +113,115 @@ pub enum Kind {
 
 /// Writes a picture with its light. `quality` is from 1 to 100.
 pub fn encode(image: &Bitmap, kind: Kind, quality: u8) -> Result<Vec<u8>> {
-    let image = &match kind {
-        Kind::Heic => image.clone(),
-        Kind::Jpeg => image.on_white(),
-    };
-    let glow = image.glow.as_ref().context("the picture has no light")?;
-    let space = color_space(image).context("the image has no color space")?;
-    let linear = space
-        .extended_linearized()
-        .context("no HDR for its colors")?;
-    let mut light = drawn(&*cg_image(image)?, &linear)?;
-    let factors = glow.factors();
-    let map = glow.map.pixels.as_chunks::<4>().0;
-    for (pixel, map) in light.as_chunks_mut::<4>().0.iter_mut().zip(map) {
-        for (value, map) in pixel[..3].iter_mut().zip(map) {
-            if *map > 0 {
-                *value = f16::from_f32(value.to_f32() * factors[usize::from(*map)]);
+    let parts = Parts::new(image, kind, quality)?;
+    let file = parts.write(true)?;
+    if has_light(&file) {
+        return Ok(file);
+    }
+    // macOS 15 leaves the light out without a word when it is asked for by color.
+    parts.write(false)
+}
+
+/// What a file is made from.
+struct Parts {
+    kind: Kind,
+    picture: Retained<CIImage>,
+    bright: Retained<CIImage>,
+    space: CFRetained<CGColorSpace>,
+    quality: f32,
+}
+
+impl Parts {
+    fn new(image: &Bitmap, kind: Kind, quality: u8) -> Result<Self> {
+        let image = &match kind {
+            Kind::Heic => image.clone(),
+            Kind::Jpeg => image.on_white(),
+        };
+        let glow = image.glow.as_ref().context("the picture has no light")?;
+        let space = color_space(image).context("the image has no color space")?;
+        let linear = space
+            .extended_linearized()
+            .context("no HDR for its colors")?;
+        let mut light = drawn(&*cg_image(image)?, &linear)?;
+        let factors = glow.factors();
+        let map = glow.map.pixels.as_chunks::<4>().0;
+        for (pixel, map) in light.as_chunks_mut::<4>().0.iter_mut().zip(map) {
+            for (value, map) in pixel[..3].iter_mut().zip(map) {
+                if *map > 0 {
+                    *value = f16::from_f32(value.to_f32() * factors[usize::from(*map)]);
+                }
             }
+        }
+        let bright = image_of(&light, (image.width, image.height), &linear)?;
+        let density = Retained::<AnyObject>::from(NSNumber::new_f32(image.scale * 72.));
+        // SAFETY: The keys are constants of the system, and each has the kind of value it asks for.
+        unsafe {
+            let sides = [kCGImagePropertyDPIWidth, kCGImagePropertyDPIHeight];
+            let sides = sides.map(|key| NSString::from_str(&key.to_string()));
+            let properties = NSDictionary::from_retained_objects(
+                &[&*sides[0], &*sides[1]],
+                &[density.clone(), density],
+            );
+            let picture = CIImage::imageWithCGImage(&*cg_image(image)?);
+            Ok(Self {
+                kind,
+                picture: picture.imageBySettingProperties(properties.cast_unchecked()),
+                bright: CIImage::imageWithCGImage(&bright),
+                space,
+                quality: f32::from(quality.clamp(1, 100)) / 100.,
+            })
         }
     }
-    let bright = image_of(&light, (image.width, image.height), &linear)?;
-    let number = |value: f32| Retained::<AnyObject>::from(NSNumber::new_f32(value));
-    // SAFETY: The keys are constants of the system, and each has the kind of value it asks for.
-    let written = unsafe {
-        let density = number(image.scale * 72.);
-        let sides = [kCGImagePropertyDPIWidth, kCGImagePropertyDPIHeight];
-        let sides = sides.map(|key| NSString::from_str(&key.to_string()));
-        let properties = NSDictionary::from_retained_objects(
-            &[&*sides[0], &*sides[1]],
-            &[density.clone(), density],
-        );
-        let picture = CIImage::imageWithCGImage(&*cg_image(image)?);
-        let picture = picture.imageBySettingProperties(properties.cast_unchecked());
-        let bright: Retained<AnyObject> = CIImage::imageWithCGImage(&bright).into();
-        let share = NSString::from_str(&kCGImageDestinationLossyCompressionQuality.to_string());
-        let options: Retained<NSDictionary<CIImageRepresentationOption, AnyObject>> =
-            NSDictionary::from_retained_objects(
-                &[
-                    kCIImageRepresentationHDRImage,
-                    kCIImageRepresentationHDRGainMapAsRGB,
-                    &share,
-                ],
-                &[
-                    bright,
-                    Retained::from(NSNumber::new_bool(true)),
-                    number(f32::from(quality.clamp(1, 100)) / 100.),
-                ],
-            );
-        let context = CIContext::context();
-        match kind {
-            Kind::Heic => context.HEIFRepresentationOfImage_format_colorSpace_options(
-                &picture,
-                kCIFormatRGBA8,
-                &space,
-                &options,
-            ),
-            Kind::Jpeg => {
-                context.JPEGRepresentationOfImage_colorSpace_options(&picture, &space, &options)
+
+    /// Makes the file, with its light for each color or else for all of them together, which is
+    /// less true to what is bright and colorful.
+    fn write(&self, by_color: bool) -> Result<Vec<u8>> {
+        let bright: Retained<AnyObject> = self.bright.clone().into();
+        // SAFETY: The keys are constants of the system, and each has the kind of value it asks for.
+        let written = unsafe {
+            let share = NSString::from_str(&kCGImageDestinationLossyCompressionQuality.to_string());
+            let options: Retained<NSDictionary<CIImageRepresentationOption, AnyObject>> =
+                NSDictionary::from_retained_objects(
+                    &[
+                        kCIImageRepresentationHDRImage,
+                        kCIImageRepresentationHDRGainMapAsRGB,
+                        &share,
+                    ],
+                    &[
+                        bright,
+                        Retained::from(NSNumber::new_bool(by_color)),
+                        Retained::from(NSNumber::new_f32(self.quality)),
+                    ],
+                );
+            let context = CIContext::context();
+            match self.kind {
+                Kind::Heic => context.HEIFRepresentationOfImage_format_colorSpace_options(
+                    &self.picture,
+                    kCIFormatRGBA8,
+                    &self.space,
+                    &options,
+                ),
+                Kind::Jpeg => context.JPEGRepresentationOfImage_colorSpace_options(
+                    &self.picture,
+                    &self.space,
+                    &options,
+                ),
             }
-        }
-    };
-    Ok(written.context("the light cannot be written")?.to_vec())
+        };
+        Ok(written.context("the light cannot be written")?.to_vec())
+    }
+}
+
+/// Whether a file has light beside its picture.
+fn has_light(file: &[u8]) -> bool {
+    let data = CFData::from_bytes(file);
+    // SAFETY: The type is a constant of the system.
+    unsafe {
+        CGImageSource::with_data(&data, None).is_some_and(|source| {
+            let light = source.auxiliary_data_info_at_index(0, kCGImageAuxiliaryDataTypeISOGainMap);
+            light.is_some()
+        })
+    }
 }
 
 /// Whether anything is clearly brighter than white. Most screens have nothing of the kind, so this
@@ -267,7 +316,7 @@ fn image_of(
 mod tests {
     use objc2_core_foundation::{CFDictionary, CFString};
     use objc2_core_graphics::{kCGColorSpaceDisplayP3, kCGColorSpaceExtendedDisplayP3};
-    use objc2_image_io::{CGImageSource, kCGImageSourceDecodeRequest, kCGImageSourceDecodeToHDR};
+    use objc2_image_io::{kCGImageSourceDecodeRequest, kCGImageSourceDecodeToHDR};
 
     use super::*;
 
@@ -398,16 +447,36 @@ mod tests {
         let (bright, plain) = captures(8.);
         let picture = separate(&bright, &plain).unwrap().unwrap();
         for kind in [Kind::Heic, Kind::Jpeg] {
-            let file = encode(&picture, kind, 95).unwrap();
-            let (alone, whole) = (read(&file, false), read(&file, true));
-            println!("{kind:?}, {} bytes: {alone:.2?} {whole:.2?}", file.len());
-            for ((alone, whole), stripe) in alone.iter().zip(&whole).zip(STRIPES) {
-                for ((alone, whole), light) in alone.iter().zip(whole).zip(stripe) {
-                    assert!((alone - light.min(1.)).abs() < 0.04, "{alone} for {light}");
-                    let off = (whole - light).abs();
-                    assert!(off < 0.04 + light * 0.06, "{whole} for {light}");
-                }
+            // Not every system can keep the light of each color.
+            let by_color = Parts::new(&picture, kind, 95).unwrap().write(true).unwrap();
+            check(&encode(&picture, kind, 95).unwrap(), has_light(&by_color));
+            let together = Parts::new(&picture, kind, 95).unwrap().write(false);
+            check(&together.unwrap(), false);
+        }
+    }
+
+    /// Compares a file with the stripes. Colors are only known to be right if it has the light of
+    /// each of them.
+    fn check(file: &[u8], by_color: bool) {
+        assert!(has_light(file));
+        let (alone, whole) = (read(file, false), read(file, true));
+        println!(
+            "{} bytes, by color {by_color}: {alone:.2?} {whole:.2?}",
+            file.len()
+        );
+        for ((alone, whole), stripe) in alone.iter().zip(&whole).zip(STRIPES) {
+            let is_gray = stripe[0] == stripe[1] && stripe[1] == stripe[2];
+            for ((alone, whole), light) in alone.iter().zip(whole).zip(stripe) {
+                assert!((alone - light.min(1.)).abs() < 0.04, "{alone} for {light}");
+                let off = (whole - light).abs();
+                let is_right = off < 0.04 + light * 0.06;
+                assert!(is_right || !(is_gray || by_color), "{whole} for {light}");
             }
+            let most = |colors: &[f32; 3]| colors.iter().copied().fold(0., f32::max);
+            assert!(
+                most(&stripe) <= 1. || most(whole) > most(alone) * 1.2,
+                "{stripe:?}"
+            );
         }
     }
 }

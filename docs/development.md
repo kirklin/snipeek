@@ -70,7 +70,7 @@ macOS 没有公开的方法关闭系统快捷键。`crates/platform/src/system_k
 
 标注后，只有没有改变的像素保留 `Glow`，马赛克和模糊的范围内全部清除，否则被遮住的内容可能从亮度中透出来。新增会改变像素的操作时，需要用 `Bitmap::lit_like` 处理。
 
-导出时由 Core Image 写成带增益图的 HEIC 或 JPEG。
+导出时由 Core Image 写成带增益图的 HEIC 或 JPEG。macOS 15 写不出彩色的增益图，也不报错，因此写完要检查，没有时改写单色的。
 
 ## 签名
 
