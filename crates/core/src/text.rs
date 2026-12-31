@@ -308,8 +308,19 @@ pub(crate) fn draw(
     (x, y): (f32, f32),
     color: Color,
 ) {
+    draw_in(target, text, size, (font, WEIGHT), (x, y), color);
+}
+
+fn draw_in(
+    target: &mut Pixmap,
+    text: &str,
+    size: f32,
+    (font, weight): (Font, Weight),
+    (x, y): (f32, f32),
+    color: Color,
+) {
     let mut fonts = fonts();
-    let mut buffer = shape(&mut fonts, text, size, font);
+    let mut buffer = shape_in(&mut fonts, text, size, font, weight);
     let Fonts { system, cache, .. } = &mut *fonts;
     let (width, height) = (target.width() as i32, target.height() as i32);
     let (left, top) = (x.round() as i32, y.round() as i32);
@@ -332,6 +343,73 @@ pub(crate) fn draw(
     });
 }
 
+/// How thick the letters of a text on the screen are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Thickness {
+    #[default]
+    Plain,
+    Bold,
+}
+
+impl Thickness {
+    fn weight(self) -> Weight {
+        match self {
+            Self::Plain => Weight::NORMAL,
+            Self::Bold => Weight::SEMIBOLD,
+        }
+    }
+
+    /// Cuts a text into lines no wider than `width`, each with how wide it is.
+    pub(crate) fn lines(self, text: &str, size: f32, width: f32) -> Vec<(String, f32)> {
+        let mut fonts = fonts();
+        let mut buffer = shape_in(&mut fonts, text, size, Font::default(), self.weight());
+        buffer.set_size(Some(width), None);
+        buffer.shape_until_scroll(&mut fonts.system, false);
+        let whole: Vec<&str> = text.split('\n').collect();
+        let runs = buffer.layout_runs().map(|run| {
+            let line = whole.get(run.line_i).copied().unwrap_or_default();
+            let from = run.glyphs.iter().map(|glyph| glyph.start).min();
+            let to = run.glyphs.iter().map(|glyph| glyph.end).max();
+            let part = line[from.unwrap_or(0)..to.unwrap_or(0)].trim_end();
+            // The space at which a line was broken takes no room.
+            let end = from.unwrap_or(0) + part.len();
+            let seen = run.glyphs.iter().filter(|glyph| glyph.start < end);
+            let width = seen.map(|glyph| glyph.x + glyph.w).fold(0., f32::max);
+            (part.to_owned(), width)
+        });
+        runs.collect()
+    }
+
+    pub(crate) fn draw(
+        self,
+        target: &mut Pixmap,
+        text: &str,
+        size: f32,
+        at: (f32, f32),
+        color: Color,
+    ) {
+        let look = (Font::default(), self.weight());
+        draw_in(target, text, size, look, at, color);
+    }
+
+    /// How many pixels the letters of a text fill.
+    pub(crate) fn amount(self, text: &str, size: f32) -> f32 {
+        let mut fonts = fonts();
+        let mut buffer = shape_in(&mut fonts, text, size, Font::default(), self.weight());
+        let Fonts { system, cache, .. } = &mut *fonts;
+        let mut sum = 0.;
+        buffer.draw(
+            system,
+            cache,
+            TextColor::rgb(0, 0, 0),
+            |_, _, w, h, color| {
+                sum += f32::from(color.a()) / 255. * (w * h) as f32;
+            },
+        );
+        sum
+    }
+}
+
 fn fonts() -> MutexGuard<'static, Fonts> {
     FONTS
         .0
@@ -340,7 +418,11 @@ fn fonts() -> MutexGuard<'static, Fonts> {
 }
 
 fn shape(fonts: &mut Fonts, text: &str, size: f32, font: Font) -> Buffer {
-    let usual = Attrs::new().family(Named::SansSerif).weight(WEIGHT);
+    shape_in(fonts, text, size, font, WEIGHT)
+}
+
+fn shape_in(fonts: &mut Fonts, text: &str, size: f32, font: Font, weight: Weight) -> Buffer {
+    let usual = Attrs::new().family(Named::SansSerif).weight(weight);
     let cut = fonts.cuts.get(&font).copied();
     let system = &mut fonts.system;
     let own = cut
