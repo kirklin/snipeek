@@ -26,6 +26,7 @@ use snipeek_core::{Bitmap, Point, Rect, render};
 use snipeek_platform::capture::{self, DisplayShot};
 use snipeek_platform::front;
 use snipeek_platform::hotkeys::Conflict;
+use snipeek_platform::input;
 use snipeek_platform::panel;
 use snipeek_platform::pasteboard;
 use snipeek_platform::touch::{Phase, Touch};
@@ -74,6 +75,10 @@ fn target(cx: &mut AsyncApp) -> Result<AnyWindowHandle> {
             "history" => snipeek.gallery.map(Into::into),
             "settings" => snipeek.preferences.map(Into::into),
             "recorder" => snipeek.recorder.map(Into::into),
+            "long" => cx
+                .windows()
+                .into_iter()
+                .find(|window| window.downcast::<long::LongCapture>().is_some()),
             "last" | "" => match snipeek.overlays.first() {
                 Some(overlay) if name.is_empty() => Some((*overlay).into()),
                 _ => cx.windows().last().copied(),
@@ -337,8 +342,17 @@ async fn step(line: &str, folder: &std::path::Path, cx: &mut AsyncApp) -> Result
             })?;
             None
         }
-        // A window with a long page that scrolls by itself, and a long capture of it.
+        // A window with a long page that moves at a speed as if scrolled by hand, and a long capture
+        // of it: `long 900`. With `long turned`, the capture scrolls the page with a mouse of its
+        // own, and with `long turned ignored` the window only takes the wheel of that mouse.
         "long" => {
+            let speed = rest[0].parse::<f32>().ok();
+            if speed.is_none() {
+                input::use_own(Point::new(20., 1000.));
+            }
+            if rest.contains(&"ignored") {
+                input::ignore_own();
+            }
             cx.update(|cx| {
                 let page = Rect::new(500., 250., 600., 500.);
                 float::floating(page, false, cx, |_, cx| {
@@ -346,16 +360,25 @@ async fn step(line: &str, folder: &std::path::Path, cx: &mut AsyncApp) -> Result
                         surface: Surface::new(&long_page().unwrap()),
                         top: 0.,
                         _moving: cx.spawn(async move |this, cx| {
-                            cx.background_executor()
-                                .timer(Duration::from_millis(900))
-                                .await;
-                            for _ in 0..40 {
-                                let time = Duration::from_millis(90);
-                                cx.background_executor().timer(time).await;
-                                let _ = this.update(cx, |page: &mut Page, cx| {
-                                    page.top = (page.top + 40.).min(1500.);
+                            let clock = cx.background_executor().clone();
+                            let wait = |time| clock.timer(Duration::from_millis(time));
+                            if speed.is_some() {
+                                wait(900).await;
+                            }
+                            let start = std::time::Instant::now();
+                            loop {
+                                wait(8).await;
+                                let top = match speed {
+                                    Some(speed) => start.elapsed().as_secs_f32() * speed,
+                                    None => input::own_turned() as f32,
+                                };
+                                let moved = this.update(cx, |page: &mut Page, cx| {
+                                    page.top = top.clamp(0., 1500.);
                                     cx.notify();
                                 });
+                                if moved.is_err() {
+                                    return;
+                                }
                             }
                         }),
                     })
@@ -364,6 +387,21 @@ async fn step(line: &str, folder: &std::path::Path, cx: &mut AsyncApp) -> Result
                 let display = Rect::new(0., 0., 1736., 1133.);
                 long::start(1, page, display, cx);
             });
+            None
+        }
+        // Puts the mouse of `long turned` somewhere on the screen: `mouse 800 500`.
+        "mouse" => {
+            input::use_own(Point::new(number(0)?, number(1)?));
+            None
+        }
+        // Where that mouse is, how far it scrolled, and whether the target has the keyboard.
+        "wheel" => {
+            let has_keys = target(cx)?.update(cx, |_, window, _| panel::is_key(window))??;
+            let (at, turned) = (input::mouse(), input::own_turned());
+            println!(
+                "mouse {} {}, turned {turned}, keyboard {has_keys}",
+                at.x, at.y
+            );
             None
         }
         "record" => {

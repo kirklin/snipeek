@@ -145,6 +145,8 @@ pub struct Settings {
     pub pixels: bool,
     /// Days captures are kept for, or 0 to keep them until they are deleted.
     pub keep_days: u32,
+    /// Whether long captures scroll the page by themselves.
+    pub long_scrolls: bool,
     pub record_audio: bool,
     pub record_microphone: bool,
     pub record_clicks: bool,
@@ -198,6 +200,7 @@ impl Default for Settings {
             color_format: ColorFormat::default(),
             pixels: false,
             keep_days: 30,
+            long_scrolls: true,
             record_audio: false,
             record_microphone: false,
             record_clicks: true,

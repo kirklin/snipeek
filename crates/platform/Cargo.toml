@@ -36,5 +36,9 @@ tray-icon.workspace = true
 futures.workspace = true
 
 [[test]]
+name = "scrolling"
+harness = false
+
+[[test]]
 name = "translation"
 harness = false

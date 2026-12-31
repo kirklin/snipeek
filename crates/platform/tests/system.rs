@@ -6,7 +6,7 @@ use std::time::Duration;
 use snipeek_core::annotation::{Annotation, Shape, Style};
 use snipeek_core::text::Font;
 use snipeek_core::{Bitmap, Point, Rect, ocr, render};
-use snipeek_platform::{capture, color, record, video};
+use snipeek_platform::{capture, color, elements, input, record, video};
 
 fn page(lines: &[&str]) -> Bitmap {
     let base = Bitmap::new(900, 400, 2., vec![255; 900 * 400 * 4]).unwrap();
@@ -123,6 +123,30 @@ fn display_colors_become_srgb() {
         );
         assert_eq!(convert.convert([255; 4]), [255; 3]);
         assert_eq!(convert.convert([0, 0, 0, 255]), [0; 3]);
+    }
+}
+
+#[test]
+fn scrolling_does_not_take_the_mouse_away() {
+    // The page under the mouse of whoever works here is not for tests to scroll.
+    if std::env::var_os("CI").is_none() || !elements::has_permission() {
+        return println!("skipped: only where nobody works, with accessibility access");
+    }
+    let wait = || std::thread::sleep(Duration::from_millis(100));
+    let is_at = |to: Point| {
+        let at = input::mouse();
+        assert!(
+            (at.x - to.x).abs() < 2. && (at.y - to.y).abs() < 2.,
+            "{at:?}"
+        );
+    };
+    for to in [Point::new(300., 300.), Point::new(420., 360.)] {
+        input::move_mouse(to);
+        wait();
+        is_at(to);
+        input::scroll(40);
+        wait();
+        is_at(to);
     }
 }
 

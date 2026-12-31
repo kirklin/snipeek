@@ -750,6 +750,16 @@ impl Preferences {
             |settings| &mut settings.show_thumbnail,
             cx,
         );
+        let scrolls = option(
+            "long-scrolls",
+            tr("长截图自动滚动", "Scroll long captures automatically"),
+            tr(
+                "关闭后，由你自己滚动页面。",
+                "When off, you scroll the page yourself.",
+            ),
+            |settings| &mut settings.long_scrolls,
+            cx,
+        );
         let delays = [3, 5, 10].map(|delay| {
             let label = tr(format!("{delay}秒"), format!("{delay} seconds"));
             (delay, label.into())
@@ -848,6 +858,7 @@ impl Preferences {
                 vec![
                     pointer,
                     row(tr("延时截图", "Delayed capture"), None, delay, cx),
+                    scrolls,
                     thumbnail,
                 ],
                 cx,
