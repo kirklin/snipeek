@@ -742,6 +742,22 @@ impl Preferences {
             |settings| &mut settings.show_pointer,
             cx,
         );
+        let hdr = option(
+            "hdr",
+            tr("保留 HDR 高光", "Keep HDR highlights"),
+            match settings.file_type.has_light() {
+                true => tr(
+                    "画面中有 HDR 照片或视频时，图片在 HDR 屏幕上显示原来的亮度。",
+                    "HDR photos and videos in captures keep their full brightness.",
+                ),
+                false => tr(
+                    "画面中有 HDR 照片或视频时，另存一份 HEIC，在 HDR 屏幕上显示原来的亮度。",
+                    "Also saves a HEIC when HDR photos or videos are on screen, at full brightness.",
+                ),
+            },
+            |settings| &mut settings.hdr,
+            cx,
+        );
         let thumbnail = option(
             "thumbnail",
             tr("完成后显示缩略图", "Show thumbnail after capture"),
@@ -854,6 +870,7 @@ impl Preferences {
             ),
         ];
         saving.extend(quality);
+        saving.push(hdr);
         vec![
             group(
                 tr("截图", "Capture"),

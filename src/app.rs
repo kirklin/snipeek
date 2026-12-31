@@ -450,6 +450,14 @@ pub fn capture_later(area: Option<(u32, Rect)>, cx: &mut App) {
     countdown::start(delay, move |cx| capture(Mode::Capture, area, cx), cx);
 }
 
+fn capture_options(cx: &App) -> capture::Options {
+    let settings = &Snipeek::get(cx).settings;
+    capture::Options {
+        pointer: settings.show_pointer,
+        hdr: settings.hdr,
+    }
+}
+
 /// Freezes the screen and lets the user pick a part of it, which begins as `area` of a display.
 fn capture(mode: Mode, area: Option<(u32, Rect)>, cx: &mut App) {
     if !capture::has_permission() {
@@ -476,12 +484,15 @@ fn capture(mode: Mode, area: Option<(u32, Rect)>, cx: &mut App) {
     }
     // The small picture of the last capture would be in this one.
     thumbnail::close(cx);
-    let with_pointer = mode == Mode::Capture && Snipeek::get(cx).settings.show_pointer;
+    let mut options = capture_options(cx);
+    options.pointer &= mode == Mode::Capture;
+    // Long captures and recordings take pictures of their own.
+    options.hdr &= !matches!(mode, Mode::Measure | Mode::LongCapture | Mode::Record);
     cx.spawn(async move |cx| {
         let taken = cx
             .background_spawn(async move {
                 let list = windows::on_screen();
-                capture::displays(with_pointer).map(|shots| (shots, list))
+                capture::displays(options).map(|shots| (shots, list))
             })
             .await;
         cx.update(|cx| {

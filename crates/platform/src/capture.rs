@@ -17,9 +17,11 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSArray, NSError};
 use objc2_screen_capture_kit::{
     SCCaptureResolutionType, SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent,
-    SCStreamConfiguration, SCWindow,
+    SCStreamConfiguration, SCStreamConfigurationPreset, SCWindow,
 };
 use snipeek_core::{Bitmap, Rect};
+
+use crate::glow;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -36,6 +38,15 @@ pub struct DisplayShot {
     pub image: Bitmap,
 }
 
+/// What captures of displays have in them.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    /// Whether the mouse pointer is seen.
+    pub pointer: bool,
+    /// Whether light above white is kept beside the picture.
+    pub hdr: bool,
+}
+
 pub fn has_permission() -> bool {
     CGPreflightScreenCaptureAccess()
 }
@@ -45,13 +56,13 @@ pub fn request_permission() -> bool {
     CGRequestScreenCaptureAccess()
 }
 
-/// Captures every display, with the mouse pointer when that is wanted.
-pub fn displays(with_pointer: bool) -> Result<Vec<DisplayShot>> {
+/// Captures every display.
+pub fn displays(options: Options) -> Result<Vec<DisplayShot>> {
     let content = shareable_content()?;
     let displays = unsafe { content.displays() };
     displays
         .iter()
-        .map(|display| capture_display(&display, with_pointer))
+        .map(|display| capture_display(&display, options))
         .collect()
 }
 
@@ -138,7 +149,7 @@ pub fn window(window_id: u32, shadow: bool) -> Result<Bitmap> {
     }
 }
 
-fn capture_display(display: &SCDisplay, with_pointer: bool) -> Result<DisplayShot> {
+fn capture_display(display: &SCDisplay, options: Options) -> Result<DisplayShot> {
     unsafe {
         let filter = SCContentFilter::initWithDisplay_excludingWindows(
             SCContentFilter::alloc(),
@@ -147,12 +158,32 @@ fn capture_display(display: &SCDisplay, with_pointer: bool) -> Result<DisplaySho
         );
         filter.setIncludeMenuBar(true);
         let config = configuration(&filter);
-        config.setShowsCursor(with_pointer);
+        config.setShowsCursor(options.pointer);
+        // Both are asked for at once, so that they show the same moment as nearly as can be.
+        let plain = ask(&filter, &config);
+        let bright = options.hdr.then(|| {
+            let config = SCStreamConfiguration::streamConfigurationWithPreset(
+                SCStreamConfigurationPreset::CaptureHDRScreenshotCanonicalDisplay,
+            );
+            fit(&config, &filter);
+            config.setShowsCursor(options.pointer);
+            ask(&filter, &config)
+        });
+        let mut image = bitmap(&*answer(plain)?, filter.pointPixelScale())?;
+        if let Some(bright) = bright {
+            let picture = answer(bright).and_then(|bright| glow::separate(&bright, &image));
+            match picture {
+                Ok(Some(picture)) => image = picture,
+                Ok(None) => {}
+                // The picture alone is what everyone else gets.
+                Err(error) => eprintln!("the capture is without HDR: {error:#}"),
+            }
+        }
         let frame = display.frame();
         Ok(DisplayShot {
             display_id: display.displayID(),
             frame: to_rect(frame),
-            image: take(&filter, &config)?,
+            image,
         })
     }
 }
@@ -160,6 +191,15 @@ fn capture_display(display: &SCDisplay, with_pointer: bool) -> Result<DisplaySho
 pub(crate) unsafe fn configuration(filter: &SCContentFilter) -> Retained<SCStreamConfiguration> {
     unsafe {
         let config = SCStreamConfiguration::new();
+        fit(&config, filter);
+        config.setShowsCursor(false);
+        config
+    }
+}
+
+/// Makes captures as large as what they show, with every pixel of it.
+unsafe fn fit(config: &SCStreamConfiguration, filter: &SCContentFilter) {
+    unsafe {
         let (size, scale) = (
             filter.contentRect().size,
             f64::from(filter.pointPixelScale()),
@@ -167,12 +207,17 @@ pub(crate) unsafe fn configuration(filter: &SCContentFilter) -> Retained<SCStrea
         config.setWidth((size.width * scale).round() as usize);
         config.setHeight((size.height * scale).round() as usize);
         config.setCaptureResolution(SCCaptureResolutionType::Best);
-        config.setShowsCursor(false);
-        config
     }
 }
 
 unsafe fn take(filter: &SCContentFilter, config: &SCStreamConfiguration) -> Result<Bitmap> {
+    unsafe { bitmap(&*answer(ask(filter, config))?, filter.pointPixelScale()) }
+}
+
+type Asked = mpsc::Receiver<Result<Sendable<Retained<CGImage>>>>;
+
+/// Asks for an image without waiting for it.
+unsafe fn ask(filter: &SCContentFilter, config: &SCStreamConfiguration) -> Asked {
     let (sender, receiver) = mpsc::channel();
     let done = RcBlock::new(move |image: *mut CGImage, error: *mut NSError| {
         let result = NonNull::new(image)
@@ -188,10 +233,12 @@ unsafe fn take(filter: &SCContentFilter, config: &SCStreamConfiguration) -> Resu
             Some(&done),
         );
     }
-    let image = receiver
-        .recv_timeout(TIMEOUT)
-        .context("the screen capture timed out")??;
-    bitmap(&image.0, unsafe { filter.pointPixelScale() })
+    receiver
+}
+
+fn answer(asked: Asked) -> Result<Retained<CGImage>> {
+    let image = asked.recv_timeout(TIMEOUT);
+    Ok(image.context("the screen capture timed out")??.0)
 }
 
 /// Copies an image into memory, in the color space it is already in.
@@ -200,6 +247,14 @@ pub fn bitmap(image: &CGImage, scale: f32) -> Result<Bitmap> {
     let space = CGImage::color_space(Some(image))
         .or_else(CGColorSpace::new_device_rgb)
         .context("the image has no color space")?;
+    let pixels = pixels(image, &space)?;
+    let icc = CGColorSpace::icc_data(Some(&space)).map(|data| data.to_vec());
+    Ok(Bitmap::new(width as u32, height as u32, scale, pixels)?.with_icc(icc))
+}
+
+/// The pixels of an image in a color space, as a [`Bitmap`] has them.
+pub(crate) fn pixels(image: &CGImage, space: &CGColorSpace) -> Result<Vec<u8>> {
+    let (width, height) = (CGImage::width(Some(image)), CGImage::height(Some(image)));
     let mut pixels = vec![0u8; width * height * 4];
     // SAFETY: The buffer holds `height` rows of `width * 4` bytes and outlives the context.
     let context = unsafe {
@@ -209,7 +264,7 @@ pub fn bitmap(image: &CGImage, scale: f32) -> Result<Bitmap> {
             height,
             8,
             width * 4,
-            Some(&space),
+            Some(space),
             CGImageAlphaInfo::PremultipliedLast.0,
         )
     }
@@ -220,8 +275,7 @@ pub fn bitmap(image: &CGImage, scale: f32) -> Result<Bitmap> {
     );
     CGContext::draw_image(Some(&context), area, Some(image));
     drop(context);
-    let icc = CGColorSpace::icc_data(Some(&space)).map(|data| data.to_vec());
-    Ok(Bitmap::new(width as u32, height as u32, scale, pixels)?.with_icc(icc))
+    Ok(pixels)
 }
 
 /// The image as the system's own frameworks take it.

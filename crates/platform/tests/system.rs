@@ -139,7 +139,10 @@ fn display_colors_become_srgb() {
         [12, 200, 99]
     );
     if capture::has_permission() {
-        let shot = capture::displays(false).unwrap().remove(0).image;
+        let shot = capture::displays(Default::default())
+            .unwrap()
+            .remove(0)
+            .image;
         let convert = color::ToSrgb::new(&shot);
         println!(
             "display red is sRGB {:?}",
@@ -148,6 +151,32 @@ fn display_colors_become_srgb() {
         assert_eq!(convert.convert([255; 4]), [255; 3]);
         assert_eq!(convert.convert([0, 0, 0, 255]), [0; 3]);
     }
+}
+
+#[test]
+fn display_colors_stay_with_hdr() {
+    if !capture::has_permission() {
+        return println!("skipped: screen recording is not allowed");
+    }
+    let take = |hdr| {
+        let start = std::time::Instant::now();
+        let options = capture::Options {
+            pointer: false,
+            hdr,
+        };
+        let image = capture::displays(options).unwrap().remove(0).image;
+        println!("hdr {hdr}: {:?}", start.elapsed());
+        image
+    };
+    let (plain, bright) = (take(false), take(true));
+    assert_eq!((plain.width, plain.height), (bright.width, bright.height));
+    assert_eq!(plain.icc.as_deref(), bright.icc.as_deref());
+    println!("light: {:?}", bright.glow.as_ref().map(|glow| glow.stops));
+    // Much can move on a screen in between, but not all of it.
+    let pixels = plain.pixels.as_chunks::<4>().0.iter();
+    let same = pixels.zip(bright.pixels.as_chunks::<4>().0);
+    let same = same.filter(|(a, b)| a == b).count();
+    assert!(same * 4 > plain.pixels.len() / 4, "{same} pixels");
 }
 
 #[test]
@@ -183,7 +212,7 @@ fn a_recording_becomes_a_video_and_a_gif() {
     std::fs::create_dir_all(&folder).unwrap();
     let (clip, gif) = (folder.join("clip.mp4"), folder.join("clip.gif"));
     let mut recording = record::start(record::Options {
-        display_id: capture::displays(false).unwrap()[0].display_id,
+        display_id: capture::displays(Default::default()).unwrap()[0].display_id,
         area: Rect::new(10., 60., 161., 90.),
         hidden_windows: Vec::new(),
         frames_per_second: 30,

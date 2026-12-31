@@ -51,6 +51,8 @@ pub struct Gallery {
     loading: HashSet<i64>,
     /// The picture shown large, with its marks drawn in.
     large: Option<(i64, Surface)>,
+    /// The capture shown large if it has light above white.
+    lit: Option<i64>,
     scroll: UniformListScrollHandle,
     /// The app that had the keyboard before, which gets it back.
     came_from: Option<i32>,
@@ -143,6 +145,7 @@ impl Gallery {
             small: HashMap::new(),
             loading: HashSet::new(),
             large: None,
+            lit: None,
             scroll: UniformListScrollHandle::new(),
             came_from: None,
             _showing: None,
@@ -198,7 +201,10 @@ impl Gallery {
             let picture = picture.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let large = match picture {
-                    Ok(picture) => Some((id, Surface::new(&picture))),
+                    Ok(picture) => {
+                        this.lit = picture.glow.is_some().then_some(id);
+                        Some((id, Surface::new(&picture)))
+                    }
                     Err(error) => {
                         eprintln!("a capture cannot be read: {error:#}");
                         None
@@ -560,6 +566,10 @@ impl Gallery {
             false => shot.title.clone().into(),
         };
         let size = overlay::size_label(shot.width as f32, shot.height as f32, shot.scale, cx);
+        let size = match self.lit == Some(shot.id) && Snipeek::get(cx).settings.hdr {
+            true => format!("{size} · HDR"),
+            false => size,
+        };
         let act = |what: &'static str| {
             cx.listener(move |this, _: &ClickEvent, window, cx| this.act(what, window, cx))
         };

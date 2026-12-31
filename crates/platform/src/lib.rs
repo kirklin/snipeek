@@ -6,6 +6,7 @@ pub mod codes;
 pub mod color;
 pub mod elements;
 pub mod front;
+pub mod glow;
 pub mod heic;
 pub mod hotkeys;
 pub mod input;

@@ -4,6 +4,7 @@
 //! `cargo run --example trial -- script.txt folder` writes the pictures asked for to `folder`.
 
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
@@ -21,6 +22,7 @@ use snipeek::theme::Theme;
 use snipeek::update::{self, Ready, Source, State};
 use snipeek::{countdown, float, gallery, long, pin, recorder, thumbnail, touch, trim};
 use snipeek_core::annotation::{Annotation, Form, Shape, Style, USUAL_SHADE};
+use snipeek_core::glow::Glow;
 use snipeek_core::ocr::{TextLine, Unit, split_units};
 use snipeek_core::text::Font;
 use snipeek_core::{Bitmap, Point, Rect, render};
@@ -374,6 +376,23 @@ async fn step(line: &str, folder: &std::path::Path, cx: &mut AsyncApp) -> Result
                 });
                 cx.refresh_windows();
             });
+            None
+        }
+        // Turns a setting on, such as `prefer hdr`.
+        "prefer" => {
+            cx.update(|cx| match rest[0] {
+                "hdr" => Snipeek::update_settings(cx, |settings| settings.hdr = true),
+                "jpeg" => Snipeek::update_settings(cx, |settings| {
+                    settings.file_type = snipeek_store::FileType::Jpeg;
+                }),
+                other => panic!("no such setting: {other}"),
+            });
+            None
+        }
+        // Makes a part of the made-up screen brighter than white, from left to right.
+        "shine" => {
+            let area = Rect::new(number(0)?, number(1)?, number(2)?, number(3)?);
+            *SHINING.lock().unwrap() = Some(area.scale(2.));
             None
         }
         "theme" => {
@@ -798,7 +817,28 @@ fn words(x: f32, y: f32, size: f32, text: &str) -> (Shape, Style) {
 }
 
 /// The screen, with two QR codes at the lower left.
+/// The part of the made-up screen that is brighter than white, in pixels.
+static SHINING: Mutex<Option<Rect>> = Mutex::new(None);
+
 fn page() -> Result<Bitmap> {
+    let page = plain_page()?;
+    let Some(area) = *SHINING.lock().unwrap() else {
+        return Ok(page);
+    };
+    let (width, height) = (page.width, page.height);
+    let light = (0..width * height).flat_map(|at| {
+        let at = Point::new((at % width) as f32, (at / width) as f32);
+        let light = match area.contains(at) {
+            true => (at.x - area.x) / area.width * 255.,
+            false => 0.,
+        };
+        [light as u8, light as u8, light as u8, 255]
+    });
+    let map = Bitmap::new(width, height, page.scale, light.collect())?;
+    Ok(page.with_glow(Some(Glow::new(map, 2.)?)))
+}
+
+fn plain_page() -> Result<Bitmap> {
     // Any picture of the size of the made-up screen can stand in for it.
     if let Some(path) = std::env::var_os("TRIAL_SCREEN") {
         return Bitmap::decode(&std::fs::read(path)?, 2.);

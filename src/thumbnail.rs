@@ -32,6 +32,8 @@ pub struct Thumbnail {
     /// What another app gets, and whether it is one that stays.
     file: PathBuf,
     is_saved: bool,
+    /// Whether the file shows light above white.
+    has_light: bool,
     picture: Surface,
     /// Where in the card the picture is drawn, and how large.
     room: (f32, f32),
@@ -54,6 +56,7 @@ pub struct Dragged {
 pub fn show(product: Product, image: Bitmap, file: Option<PathBuf>, cx: &mut App) {
     let settings = Snipeek::get(cx).settings.clone();
     let place = float::free_space(touch::pointer());
+    let has_light = settings.hdr && image.glow.is_some();
     cx.spawn(async move |cx| {
         let work = product.clone();
         let made = cx
@@ -70,7 +73,7 @@ pub fn show(product: Product, image: Bitmap, file: Option<PathBuf>, cx: &mut App
             .await;
         cx.update(|cx| match made {
             Ok((file, is_saved, small, size)) => {
-                open(product, file, is_saved, &small, size, place, cx)
+                open(product, file, is_saved, has_light, &small, size, place, cx)
             }
             Err(error) => eprintln!("the picture of the capture does not show: {error:#}"),
         });
@@ -113,6 +116,7 @@ fn open(
     product: Product,
     file: PathBuf,
     is_saved: bool,
+    has_light: bool,
     small: &Bitmap,
     size: (f32, f32),
     place: Rect,
@@ -137,6 +141,7 @@ fn open(
                 product,
                 file,
                 is_saved,
+                has_light,
                 picture,
                 room,
                 size,
@@ -331,7 +336,7 @@ impl Render for Thumbnail {
                     .group_hover("thumbnail", |style| style.opacity(1.))
             });
         let label = self.hint.unwrap_or(match self.is_saved {
-            true => tr("已保存", "Saved"),
+            true => output::saved_label(self.has_light),
             false => tr("已复制", "Copied"),
         });
         let label = div()

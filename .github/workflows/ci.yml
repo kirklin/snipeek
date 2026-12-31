@@ -42,6 +42,6 @@ jobs:
       - name: Lint
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
-      # Two tests capture the screen, which nobody can allow on a hosted runner.
+      # Some tests capture the screen, which nobody can allow on a hosted runner.
       - name: Test
         run: cargo test --locked --workspace -- --skip display_colors --skip a_recording

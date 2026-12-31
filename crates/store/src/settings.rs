@@ -116,6 +116,11 @@ impl FileType {
         }
     }
 
+    /// Whether files can have light above white beside the picture.
+    pub fn has_light(self) -> bool {
+        matches!(self, Self::Jpeg | Self::Heic)
+    }
+
     /// Whether files get smaller by leaving out detail.
     pub fn has_quality(self) -> bool {
         matches!(self, Self::Jpeg | Self::Heic)
@@ -149,6 +154,8 @@ pub struct Settings {
     pub show_thumbnail: bool,
     /// Whether the mouse pointer is in captures.
     pub show_pointer: bool,
+    /// Whether light that is brighter than white is kept, as HDR photos and videos have it.
+    pub hdr: bool,
     /// Seconds a delayed capture waits.
     pub delay: u32,
     pub color_format: ColorFormat,
@@ -221,6 +228,7 @@ impl Default for Settings {
             file_name: FILE_NAME.into(),
             show_thumbnail: true,
             show_pointer: false,
+            hdr: false,
             delay: 5,
             color_format: ColorFormat::default(),
             pixels: false,

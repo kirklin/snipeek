@@ -7,7 +7,7 @@ use chrono::{DateTime, Local};
 use gpui::{App, AppContext};
 use snipeek_core::annotation::Annotation;
 use snipeek_core::{Bitmap, Rect, backdrop, render};
-use snipeek_platform::{heic, ocr, pasteboard};
+use snipeek_platform::{glow, heic, ocr, pasteboard};
 use snipeek_store::{FILE_NAME, FileType, NewShot, Settings};
 
 use crate::app::Snipeek;
@@ -175,11 +175,13 @@ fn copy_and(
 }
 
 pub fn save(product: Product, cx: &mut App) {
-    let then = |product: Product, image, path: PathBuf, cx: &mut App| {
-        if Snipeek::get(cx).settings.show_thumbnail {
+    let then = |product: Product, image: Bitmap, path: PathBuf, cx: &mut App| {
+        let settings = &Snipeek::get(cx).settings;
+        let has_light = settings.hdr && image.glow.is_some();
+        if settings.show_thumbnail {
             thumbnail::show(product.clone(), image, Some(path), cx);
         } else {
-            notice::show_file(tr("已保存", "Saved"), path, cx);
+            notice::show_file(saved_label(has_light), path, cx);
         }
         remember(product, cx);
     };
@@ -188,20 +190,34 @@ pub fn save(product: Product, cx: &mut App) {
 
 /// Saves a capture that is in the history already, or a picture that stays in sight.
 pub fn save_again(product: Product, cx: &mut App) {
-    save_and(product, None, |_, _, path, cx| saved(path, cx), cx);
+    save_and(
+        product,
+        None,
+        |_, image, path, cx| saved(&image, path, cx),
+        cx,
+    );
 }
 
 /// Saves a picture that stays in sight and is not in the history yet.
 pub fn save_pin(product: Product, cx: &mut App) {
-    let then = |product, _, path, cx: &mut App| {
-        saved(path, cx);
+    let then = |product, image: Bitmap, path, cx: &mut App| {
+        saved(&image, path, cx);
         remember(product, cx);
     };
     save_and(product, None, then, cx);
 }
 
-fn saved(path: PathBuf, cx: &mut App) {
-    notice::show_file(tr("已保存", "Saved"), path, cx);
+/// What is said of a file, with or without the light above white.
+pub fn saved_label(has_light: bool) -> &'static str {
+    match has_light {
+        true => tr("已保存，含 HDR", "Saved with HDR"),
+        false => tr("已保存", "Saved"),
+    }
+}
+
+fn saved(image: &Bitmap, path: PathBuf, cx: &mut App) {
+    let has_light = Snipeek::get(cx).settings.hdr && image.glow.is_some();
+    notice::show_file(saved_label(has_light), path, cx);
 }
 
 /// Asks where to save a capture and what to call it. The end of the name says of which type it is.
@@ -218,8 +234,9 @@ pub fn save_as(product: Product, cx: &mut App) {
         let chosen = chosen.await;
         cx.update(|cx| match chosen {
             Ok(Ok(Some(path))) => {
-                let then = |product, _, path, cx: &mut App| {
-                    saved(path, cx);
+                let then = |product, image: Bitmap, path: PathBuf, cx: &mut App| {
+                    let can = FileType::of(&path).is_some_and(FileType::has_light);
+                    saved(&if can { image } else { image.with_glow(None) }, path, cx);
                     remember(product, cx);
                 };
                 save_and(product, Some(path), then, cx);
@@ -245,7 +262,7 @@ fn save_and(
                 let image = work.finished(&settings.backdrop)?;
                 let path = match path {
                     Some(path) => write_to(path, &image, &settings)?,
-                    None => write(&work, &image, &settings.save_folder, &settings)?,
+                    None => write_all(&work, &image, &settings)?,
                 };
                 anyhow::Ok((image, path))
             })
@@ -258,6 +275,24 @@ fn save_and(
     .detach();
 }
 
+/// Writes the finished image of a capture where the user wants them, and beside it one that shows
+/// its light if that is wanted and the first one cannot.
+fn write_all(product: &Product, image: &Bitmap, settings: &Settings) -> Result<PathBuf> {
+    let path = write(product, image, &settings.save_folder, settings)?;
+    if settings.hdr && image.glow.is_some() && !settings.file_type.has_light() {
+        let kind = FileType::Heic;
+        let name = path.file_stem().context("the file has no name")?;
+        let beside = free_path(
+            &settings.save_folder,
+            &name.to_string_lossy(),
+            kind.extension(),
+        )?;
+        std::fs::write(&beside, encode(image, kind, settings)?)
+            .with_context(|| format!("cannot write {}", beside.display()))?;
+    }
+    Ok(path)
+}
+
 /// Writes the finished image of a capture into a folder.
 pub fn write(
     product: &Product,
@@ -266,7 +301,7 @@ pub fn write(
     settings: &Settings,
 ) -> Result<PathBuf> {
     let kind = settings.file_type;
-    let bytes = encode(image, kind, settings.quality)?;
+    let bytes = encode(image, kind, settings)?;
     let name = product.name(image, settings);
     let path = free_path(folder, &name, kind.extension())?;
     std::fs::write(&path, bytes).with_context(|| format!("cannot write {}", path.display()))?;
@@ -282,13 +317,17 @@ fn write_to(mut path: PathBuf, image: &Bitmap, settings: &Settings) -> Result<Pa
         path = whole.into();
         settings.file_type
     });
-    let bytes = encode(image, kind, settings.quality)?;
+    let bytes = encode(image, kind, settings)?;
     std::fs::write(&path, bytes).with_context(|| format!("cannot write {}", path.display()))?;
     Ok(path)
 }
 
-fn encode(image: &Bitmap, kind: FileType, quality: u8) -> Result<Vec<u8>> {
+fn encode(image: &Bitmap, kind: FileType, settings: &Settings) -> Result<Vec<u8>> {
+    let quality = settings.quality;
+    let has_light = settings.hdr && image.glow.is_some();
     match kind {
+        FileType::Jpeg if has_light => glow::encode(image, glow::Kind::Jpeg, quality),
+        FileType::Heic if has_light => glow::encode(image, glow::Kind::Heic, quality),
         FileType::Png => image.to_png(),
         FileType::Jpeg => image.to_jpeg(quality),
         FileType::Webp => image.to_webp(),
@@ -309,7 +348,7 @@ pub fn keep(product: Product, cx: &mut App) {
             let saved = cx
                 .background_spawn(async move {
                     let image = work.finished(&settings.backdrop)?;
-                    write(&work, &image, &settings.save_folder, &settings)
+                    write_all(&work, &image, &settings)
                 })
                 .await;
             if let Err(error) = saved {
@@ -425,6 +464,42 @@ mod tests {
         assert_eq!(name("{app} at {date}"), "at 2026-03-09");
         assert_eq!(name("{app}"), "Snipeek");
         assert!(name(&"长".repeat(300)).len() <= LONGEST);
+    }
+
+    #[test]
+    fn a_picture_with_light_has_it_in_its_file_or_in_one_beside_it() {
+        let folder = std::env::temp_dir().join(format!("snipeek-light-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let white = Bitmap::new(16, 16, 2., vec![255; 1024]).unwrap();
+        let light = snipeek_core::glow::Glow::new(white.clone(), 2.).unwrap();
+        let image = white.clone().with_glow(Some(light));
+        let whole = Rect::new(0., 0., 16., 16.);
+        let product = Product::cut(&image, whole, &[]).unwrap();
+        let mut settings = Settings {
+            save_folder: folder.clone(),
+            file_name: "a".into(),
+            hdr: true,
+            ..Settings::default()
+        };
+        let made = |image: &Bitmap, settings: &Settings| {
+            write_all(&product, image, settings).unwrap();
+            let files = std::fs::read_dir(&folder).unwrap().flatten();
+            let names = files.map(|file| file.file_name().into_string().unwrap());
+            let mut names: Vec<String> = names.collect();
+            names.sort();
+            std::fs::remove_dir_all(&folder).unwrap();
+            names
+        };
+        assert_eq!(made(&image, &settings), ["a.heic", "a.png"]);
+        assert_eq!(made(&white, &settings), ["a.png"]);
+        settings.file_type = FileType::Jpeg;
+        assert_eq!(made(&image, &settings), ["a.jpg"]);
+        let size = |settings: &Settings| encode(&image, FileType::Jpeg, settings).unwrap().len();
+        let with_light = size(&settings);
+        settings.hdr = false;
+        assert!(size(&settings) < with_light);
+        settings.file_type = FileType::Png;
+        assert_eq!(made(&image, &settings), ["a.png"]);
     }
 
     #[test]
