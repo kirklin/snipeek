@@ -3,6 +3,7 @@
 pub mod annotation;
 pub mod backdrop;
 mod bitmap;
+pub mod blocks;
 pub mod card;
 pub mod color;
 pub mod diff;
