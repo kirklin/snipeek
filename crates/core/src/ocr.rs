@@ -263,7 +263,10 @@ fn piece(line: &TextLine, first: usize, last: usize) -> Option<TextLine> {
 
 fn append(left: &mut TextLine, right: TextLine) {
     let gap = right.rect.x - left.rect.right();
-    if gap > left.rect.height * 0.15 {
+    let is_word = |letter: Option<char>| letter.is_some_and(|letter| !is_wide(letter));
+    // Pieces without wide letters are words, however close they stand.
+    let are_words = is_word(left.text.chars().last()) && is_word(right.text.chars().next());
+    if are_words || gap > left.rect.height * 0.3 {
         left.text.push(' ');
     }
     let start = left.text.len();
@@ -361,6 +364,28 @@ mod tests {
         assert_eq!(find(&lines, "总 12").len(), 2);
         assert_eq!(find(&lines, "总价"), [Rect::new(0., 40., 60., 20.)]);
         assert!(find(&lines, "").is_empty());
+    }
+
+    #[test]
+    fn words_that_were_read_in_two_parts_stay_apart() {
+        let after = |mut line: TextLine, x: f32| {
+            for unit in &mut line.units {
+                unit.rect.x += x;
+            }
+            line.rect.x += x;
+            line
+        };
+        let mut words = line("in your", 0.);
+        append(&mut words, after(line("workspace", 0.), 72.));
+        assert_eq!(words.text, "in your workspace");
+        assert_eq!(words.units.len(), 3);
+        assert_eq!(words.rect.right(), 162.);
+        let mut wide = line("识别", 0.);
+        let end = wide.rect.right();
+        append(&mut wide, after(line("文字", 0.), end + 2.));
+        assert_eq!(wide.text, "识别文字");
+        append(&mut wide, after(line("翻译", 0.), end * 2. + 20.));
+        assert_eq!(wide.text, "识别文字 翻译");
     }
 
     /// A line whose bytes are ten pixels wide each.
