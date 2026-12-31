@@ -1,6 +1,7 @@
 //! A line of text at the foot of the screen that goes away by itself.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
@@ -16,36 +17,53 @@ use crate::{float, motion, touch, ui};
 const HEIGHT: f32 = 64.;
 const WIDTH: f32 = 460.;
 
+/// What a button beside the text says and does.
+#[derive(Clone)]
+struct Offer {
+    label: SharedString,
+    accept: Rc<dyn Fn(&mut App)>,
+}
+
 struct Notice {
     text: SharedString,
-    file: Option<PathBuf>,
+    offer: Option<Offer>,
     leaving: bool,
 }
 
 pub fn show(text: impl Into<SharedString>, cx: &mut App) {
-    open(
-        Notice {
-            text: text.into(),
-            file: None,
-            leaving: false,
-        },
-        cx,
-    );
+    open(text.into(), None, 2200, cx);
 }
 
 /// Offers to show a file in the Finder as well.
 pub fn show_file(text: impl Into<SharedString>, file: PathBuf, cx: &mut App) {
-    open(
-        Notice {
-            text: text.into(),
-            file: Some(file),
-            leaving: false,
-        },
-        cx,
-    );
+    let label = tr("在「访达」中显示", "Show in Finder");
+    offer(text, label, move |cx| cx.reveal_path(&file), cx);
 }
 
-fn open(notice: Notice, cx: &mut App) {
+/// Offers to do something as well.
+pub fn offer(
+    text: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    accept: impl Fn(&mut App) + 'static,
+    cx: &mut App,
+) {
+    let (label, accept) = (label.into(), Rc::new(accept));
+    open(text.into(), Some(Offer { label, accept }), 4000, cx);
+}
+
+/// Asks something that is asked only once, so there is more time to answer.
+pub fn ask(
+    text: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    accept: impl Fn(&mut App) + 'static,
+    cx: &mut App,
+) {
+    let (label, accept) = (label.into(), Rc::new(accept));
+    open(text.into(), Some(Offer { label, accept }), 15_000, cx);
+}
+
+/// `linger` is in thousandths of a second.
+fn open(text: SharedString, offer: Option<Offer>, linger: u64, cx: &mut App) {
     if let Some(old) = Snipeek::update(cx, |snipeek| snipeek.notice.take()) {
         let _ = old.update(cx, |_, window, _| window.remove_window());
     }
@@ -56,7 +74,11 @@ fn open(notice: Notice, cx: &mut App) {
         WIDTH,
         HEIGHT,
     );
-    let linger = if notice.file.is_some() { 4000 } else { 2200 };
+    let notice = Notice {
+        text,
+        offer,
+        leaving: false,
+    };
     let window = float::floating(frame, false, cx, |_, cx| cx.new(|_| notice));
     let Ok(window) = window else { return };
     Snipeek::update(cx, |snipeek| snipeek.notice = Some(window.into()));
@@ -77,7 +99,7 @@ fn open(notice: Notice, cx: &mut App) {
 impl Render for Notice {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         touch::begin(window);
-        let file = self.file.clone();
+        let offer = self.offer.clone();
         let leaving = self.leaving;
         let height = if touch::is_roomy(window) { 50. } else { 40. };
         let line = div()
@@ -91,14 +113,13 @@ impl Render for Notice {
                     .items_center()
                     .gap(px(12.))
                     .pl(px(14.))
-                    .pr(px(if file.is_some() { 6. } else { 14. }))
+                    .pr(px(if offer.is_some() { 6. } else { 14. }))
                     .h(px(height))
                     .child(self.text.clone())
-                    .when_some(file, |row, file| {
-                        let label = tr("在「访达」中显示", "Show in Finder");
+                    .when_some(offer, |row, Offer { label, accept }| {
                         row.child(
-                            ui::text_button("reveal", label, ui::Weight::Plain, cx)
-                                .on_click(move |_, _, cx| cx.reveal_path(&file)),
+                            ui::text_button("offer", label, ui::Weight::Plain, cx)
+                                .on_click(move |_, _, cx| accept(cx)),
                         )
                     }),
             );

@@ -5074,6 +5074,7 @@ dependencies = [
  "gpui-pre-platform",
  "image",
  "lucide-icons",
+ "semver",
  "serde",
  "serde_json",
  "smallvec",

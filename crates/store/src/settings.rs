@@ -133,6 +133,10 @@ pub struct Settings {
     pub given_keys: BTreeSet<Command>,
     pub language: Language,
     pub theme: ThemeChoice,
+    /// Whether new versions are looked for and downloaded without being asked for.
+    pub automatic_updates: bool,
+    /// The version that ran last.
+    pub last_version: Option<String>,
     pub save_folder: PathBuf,
     /// Saves a file of every capture that is copied or pinned, too.
     pub save_all: bool,
@@ -206,6 +210,8 @@ impl Default for Settings {
             given_keys: default_shortcuts().into_keys().collect(),
             language: Language::default(),
             theme: ThemeChoice::default(),
+            automatic_updates: true,
+            last_version: None,
             save_folder: dirs::picture_dir()
                 .unwrap_or_else(std::env::temp_dir)
                 .join("Snipeek"),

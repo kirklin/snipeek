@@ -18,6 +18,7 @@ use snipeek::overlay::{self, Mode};
 use snipeek::preferences;
 use snipeek::surface::Surface;
 use snipeek::theme::Theme;
+use snipeek::update::{self, Ready, Source, State};
 use snipeek::{countdown, float, gallery, long, pin, recorder, thumbnail, touch, trim};
 use snipeek_core::annotation::{Annotation, Form, Shape, Style, USUAL_SHADE};
 use snipeek_core::ocr::{TextLine, Unit, split_units};
@@ -74,6 +75,7 @@ fn target(cx: &mut AsyncApp) -> Result<AnyWindowHandle> {
             "pin" => snipeek.pins.last().map(|(_, pin)| (*pin).into()),
             "history" => snipeek.gallery.map(Into::into),
             "settings" => snipeek.preferences.map(Into::into),
+            "notice" => snipeek.notice,
             "recorder" => snipeek.recorder.map(Into::into),
             "long" => cx
                 .windows()
@@ -304,6 +306,59 @@ async fn step(line: &str, folder: &std::path::Path, cx: &mut AsyncApp) -> Result
                 during.is_none(),
                 after == before
             );
+            None
+        }
+        // Looks for a new version where the app this runs in says, tells what came of it, and with
+        // `renew now` puts it in place.
+        "renew" => {
+            cx.update(|cx| update::look(true, cx));
+            while cx.update(|cx| Snipeek::get(cx).updates.is_at_work()) {
+                let pause = Duration::from_millis(20);
+                cx.background_executor().timer(pause).await;
+            }
+            cx.update(|cx| {
+                let updates = &Snipeek::get(cx).updates;
+                let ready = updates.ready.as_ref().map(|ready| ready.version.clone());
+                println!("{:?}, ready: {ready:?}", updates.state);
+                if rest.contains(&"now") {
+                    update::update_now(cx);
+                }
+            });
+            None
+        }
+        // As if a new version were at some point: `update quiet`, `update loading 42`,
+        // `update ready notice`.
+        "update" => {
+            let version = semver::Version::new(9, 8, 7);
+            let state = match rest[0] {
+                "looking" => State::Looking,
+                "loading" => State::Loading(version.clone(), number(1)? as u8),
+                "latest" => State::Latest,
+                "system" => State::NeedsSystem(version.clone(), "27.0".into()),
+                "offline" => State::LookingFailed,
+                "failed" => State::LoadingFailed(version.clone()),
+                _ => State::Quiet,
+            };
+            let ready = rest[0] == "ready";
+            cx.update(|cx| {
+                Snipeek::update(cx, |snipeek| {
+                    snipeek.updates.source = Some(Source {
+                        feed: String::new(),
+                        key: [0; 32],
+                    });
+                    snipeek.updates.state = state;
+                    snipeek.updates.is_fixed = rest[0] == "fixed";
+                    snipeek.updates.ready = ready.then(|| Ready {
+                        version,
+                        app: PathBuf::new(),
+                    });
+                });
+                if rest.contains(&"notice") {
+                    update::announce(cx);
+                }
+                app::refresh_menu(cx);
+                cx.refresh_windows();
+            });
             None
         }
         // As if another app had these keys.

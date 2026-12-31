@@ -4,8 +4,10 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-    const SOURCE: &str = "swift/translate.swift";
-    println!("cargo:rerun-if-changed={SOURCE}");
+    const SOURCES: [&str; 2] = ["swift/translate.swift", "swift/update.swift"];
+    for source in SOURCES {
+        println!("cargo:rerun-if-changed={source}");
+    }
     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
@@ -16,29 +18,30 @@ fn main() {
         _ => "x86_64",
     };
     let oldest = std::env::var("MACOSX_DEPLOYMENT_TARGET").expect(".cargo/config.toml sets it");
-    let library = out.join("libsnipeek_translate.a");
+    let library = out.join("libsnipeek_swift.a");
     let status = Command::new("xcrun")
         .args([
             "swiftc",
             "-O",
+            "-whole-module-optimization",
             "-parse-as-library",
             "-emit-library",
             "-static",
         ])
         .args([
             "-module-name",
-            "SnipeekTranslate",
+            "SnipeekSwift",
             "-target",
             &format!("{arch}-apple-macosx{oldest}"),
         ])
         .arg("-o")
         .arg(&library)
-        .arg(SOURCE)
+        .args(SOURCES)
         .status()
         .expect("swiftc runs, which needs Xcode or its command line tools");
     assert!(status.success(), "the Swift part does not compile");
     println!("cargo:rustc-link-search=native={}", out.display());
-    println!("cargo:rustc-link-lib=static=snipeek_translate");
+    println!("cargo:rustc-link-lib=static=snipeek_swift");
     println!("cargo:rustc-link-search=native=/usr/lib/swift");
     let sdk = Command::new("xcrun")
         .args(["--show-sdk-path"])
@@ -50,7 +53,14 @@ fn main() {
         "cargo:rustc-link-search=native={}/usr/lib/swift",
         sdk.trim()
     );
-    for framework in ["Translation", "NaturalLanguage", "SwiftUI", "AppKit"] {
+    let frameworks = [
+        "Translation",
+        "NaturalLanguage",
+        "SwiftUI",
+        "AppKit",
+        "CryptoKit",
+    ];
+    for framework in frameworks {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
 }

@@ -25,6 +25,7 @@ use crate::preferences::{self, Page, Preferences};
 use crate::recorder::Recorder;
 use crate::theme::Theme;
 use crate::thumbnail::{self, Thumbnail};
+use crate::update::{self, Ready, Updates};
 use crate::{logo, notice, output, shortcut};
 
 pub struct Snipeek {
@@ -45,6 +46,7 @@ pub struct Snipeek {
     pub recorder: Option<WindowHandle<Recorder>>,
     pub gallery: Option<WindowHandle<Gallery>>,
     pub preferences: Option<WindowHandle<Preferences>>,
+    pub updates: Updates,
     tray: Tray,
     pins_hidden: bool,
     capturing: bool,
@@ -86,7 +88,7 @@ pub fn start(cx: &mut App) -> Result<()> {
     let (tray, chosen) = Tray::new(
         &logo::mask(36),
         36,
-        &menu(&settings, &HashMap::new(), false, false),
+        &menu(&settings, &HashMap::new(), false, false, None),
     )?;
     let keep_days = settings.keep_days;
     cx.set_global(Snipeek {
@@ -105,6 +107,7 @@ pub fn start(cx: &mut App) -> Result<()> {
         recorder: None,
         gallery: None,
         preferences: None,
+        updates: Updates::new(),
         tray,
         pins_hidden: false,
         capturing: false,
@@ -129,6 +132,7 @@ pub fn start(cx: &mut App) -> Result<()> {
     }
     cx.set_reduce_motion(motion::is_reduced());
     watch(cx);
+    update::start(cx);
     cx.spawn(async move |cx| {
         while let Ok(id) = pressed.recv().await {
             cx.update(|cx| {
@@ -265,6 +269,7 @@ fn menu(
     conflicts: &HashMap<Command, Conflict>,
     any_through: bool,
     recording: bool,
+    update: Option<&Ready>,
 ) -> Vec<Entry> {
     let item = |command: Command| Entry::Item {
         id: command.id().into(),
@@ -306,6 +311,13 @@ fn menu(
         item(Command::History),
         item(Command::Settings),
         Entry::Line,
+    ]);
+    entries.extend(update.map(|Ready { version, .. }| Entry::Item {
+        id: "update".into(),
+        title: tr(format!("更新到 {version}"), format!("Update to {version}")),
+        keys: None,
+    }));
+    entries.extend([
         Entry::Item {
             id: "about".into(),
             title: tr("关于 Snipeek", "About Snipeek").into(),
@@ -334,6 +346,7 @@ pub fn refresh_menu(cx: &mut App) {
         &snipeek.conflicts,
         any_through,
         recording,
+        snipeek.updates.ready.as_ref(),
     )) {
         eprintln!("the menu is out of date: {error:#}");
     }
@@ -349,6 +362,8 @@ fn choose(id: &str, cx: &mut App) {
         cx.quit();
     } else if id == "about" {
         preferences::open(Page::About, cx);
+    } else if id == "update" {
+        update::update_now(cx);
     } else if let Some(command) = Command::from_id(id) {
         run(command, cx);
     } else if let Some(what) = id.strip_prefix("history:") {

@@ -29,3 +29,4 @@ pub mod toolbar;
 pub mod touch;
 pub mod trim;
 pub mod ui;
+pub mod update;

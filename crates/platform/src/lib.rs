@@ -18,5 +18,6 @@ pub mod record;
 pub mod touch;
 pub mod translate;
 pub mod tray;
+pub mod update;
 pub mod video;
 pub mod windows;

@@ -9,7 +9,7 @@ use gpui::{
     Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, IntoElement, KeyDownEvent,
     MouseButton, ParentElement, PathPromptOptions, PromptLevel, Render, SharedString, Stateful,
     Styled, Subscription, Task, Window, WindowBounds, WindowOptions, anchored, canvas, deferred,
-    div, point, prelude::*, px, size,
+    div, point, prelude::*, px, relative, size,
 };
 use snipeek_core::color::ColorFormat;
 use snipeek_platform::hotkeys::{self, Conflict};
@@ -26,6 +26,7 @@ use crate::surface::Surface;
 use crate::text_input::{TextEvent, TextInput};
 use crate::theme::{RADIUS, Theme};
 use crate::ui::{self, IconButton, IconName, TOP, Weight, icon, segments};
+use crate::update::{self, State};
 use crate::{logo, motion, output, recorder, shortcut, toolbar, touch};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1222,7 +1223,7 @@ impl Preferences {
                 }
             },
         );
-        let version = env!("CARGO_PKG_VERSION");
+        let version = update::version();
         let version = tr(format!("版本 {version}"), format!("Version {version}"));
         let small = |text: String| div().text_size(px(12.)).text_color(theme.muted).child(text);
         let head = div()
@@ -1239,7 +1240,8 @@ impl Preferences {
                     .font_weight(FontWeight::MEDIUM)
                     .child("Snipeek"),
             )
-            .child(small(version));
+            .child(small(version))
+            .children(self.updates(cx));
         let foot = small("© 2026 Kirk Lin".into()).absolute().bottom_0();
         let page = div()
             .relative()
@@ -1253,6 +1255,127 @@ impl Preferences {
             .child(head)
             .child(foot);
         vec![page.into_any_element()]
+    }
+
+    /// Whether there is a new version, and what can be done about it.
+    fn updates(&self, cx: &mut Context<Self>) -> Option<Div> {
+        const WIDTH: f32 = 360.;
+        let theme = Theme::get(cx);
+        let Snipeek {
+            updates, settings, ..
+        } = Snipeek::get(cx);
+        updates.source.as_ref()?;
+        let line = |text: String| {
+            div()
+                .h(px(18.))
+                .text_size(px(12.))
+                .text_color(theme.muted)
+                .child(text)
+        };
+        let place = div()
+            .w(px(WIDTH))
+            .pt(px(22.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.));
+        if updates.is_fixed {
+            return Some(place.child(line(update::hindrance().into())));
+        }
+        let text = match (&updates.state, &updates.ready) {
+            (State::Looking, _) => tr("正在检查更新", "Checking for updates").into(),
+            (State::Loading(version, percent), _) => tr(
+                format!("正在下载 {version}，已完成{percent}%"),
+                format!("Downloading {version}, {percent}% done"),
+            ),
+            (_, Some(ready)) => {
+                let version = &ready.version;
+                tr(
+                    format!("{version} 已下载，退出后自动更新"),
+                    format!("{version} will be installed when you quit"),
+                )
+            }
+            (State::Quiet, None) => String::new(),
+            (State::Latest, None) => tr("已是最新版本", "You have the latest version").into(),
+            (State::NeedsSystem(version, system), None) => tr(
+                format!("{version} 需要 macOS {system} 或更高版本"),
+                format!("{version} needs macOS {system} or later"),
+            ),
+            (State::LookingFailed, None) => tr(
+                "未能检查更新，请稍后再试",
+                "Couldn’t check for updates. Try again later.",
+            )
+            .into(),
+            (State::LoadingFailed(version), None) => tr(
+                format!("未能下载 {version}，请稍后再试"),
+                format!("Couldn’t download {version}. Try again later."),
+            ),
+        };
+        let height = if touch::now_roomy() { 38. } else { 28. };
+        // Takes as much space as the button, so that nothing moves.
+        let part = match updates.state {
+            State::Loading(_, percent) => Some(f32::from(percent) / 100.),
+            State::Looking => Some(0.),
+            _ => None,
+        };
+        let action = match (part, &updates.ready) {
+            (Some(part), _) => {
+                let track = div()
+                    .w(px(160.))
+                    .h(px(4.))
+                    .rounded_full()
+                    .bg(theme.track)
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(part))
+                            .rounded_full()
+                            .bg(theme.strong),
+                    );
+                div()
+                    .h(px(height))
+                    .flex()
+                    .items_center()
+                    .child(track)
+                    .into_any_element()
+            }
+            (None, Some(_)) => {
+                ui::text_button("update", tr("更新", "Update now"), Weight::Strong, cx)
+                    .on_click(|_, _, cx| update::update_now(cx))
+                    .into_any_element()
+            }
+            (None, None) => {
+                let label = tr("检查更新", "Check for updates");
+                ui::text_button("look", label, Weight::Plain, cx)
+                    .on_click(|_, _, cx| update::look(true, cx))
+                    .into_any_element()
+            }
+        };
+        let on = settings.automatic_updates;
+        let automatic = toggle(
+            "automatic-updates",
+            tr("自动更新", "Automatic updates"),
+            tr(
+                "开启后，新版本会在后台下载，退出 Snipeek 后更新。",
+                "Downloads new versions in the background and installs them when you quit.",
+            ),
+            on,
+            move |_, _, cx| {
+                Snipeek::update_settings(cx, |settings| settings.automatic_updates = !on);
+                cx.refresh_windows();
+                update::look_if_due(cx);
+            },
+            cx,
+        );
+        Some(
+            place.child(action).child(line(text)).child(
+                automatic
+                    .w_full()
+                    .mt(px(14.))
+                    .border_t_1()
+                    .border_color(theme.line),
+            ),
+        )
     }
 
     fn show(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -1271,10 +1394,15 @@ impl Preferences {
         /// The height of a page in the list, the space under it, and that between the groups.
         const ITEM: (f32, f32, f32) = (32., 2., 17.);
         let theme = Theme::get(cx);
-        let trouble = [
-            (Page::Shortcuts, !Snipeek::get(cx).conflicts.is_empty()),
-            (Page::Access, !capture::has_permission()),
-        ];
+        let snipeek = Snipeek::get(cx);
+        let has_conflicts = !snipeek.conflicts.is_empty();
+        // A dot says from any page that something here does not work or waits to be done.
+        let dot = |page: Page| match page {
+            Page::Shortcuts if has_conflicts => Some(theme.danger),
+            Page::Access if !capture::has_permission() => Some(theme.danger),
+            Page::About if snipeek.updates.ready.is_some() => Some(theme.chosen),
+            _ => None,
+        };
         let top = |index: usize| {
             let groups = if index >= SECOND { ITEM.2 } else { 0. };
             index as f32 * (ITEM.0 + ITEM.1) + groups
@@ -1316,10 +1444,7 @@ impl Preferences {
                 })
                 .child(icon(picture, 16.))
                 .child(div().flex_1().child(name))
-                // A dot says from any page that something here does not work.
-                .when(trouble.contains(&(page, true)), |item| {
-                    item.child(div().size(px(6.)).rounded_full().bg(theme.danger))
-                })
+                .children(dot(page).map(|color| div().size(px(6.)).rounded_full().bg(color)))
                 .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx)))
         });
         div()
