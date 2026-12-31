@@ -603,10 +603,11 @@ pub fn lay<'a>(image: &Bitmap, sprites: impl IntoIterator<Item = &'a Sprite>) ->
             }
         }
     }
-    Bitmap {
+    let covered = Bitmap {
         pixels: pixels.into(),
         ..image.clone()
-    }
+    };
+    covered.lit_like(image, (0, 0), &[])
 }
 
 /// Covers a line with what is behind it.

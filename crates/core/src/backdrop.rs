@@ -78,7 +78,9 @@ pub fn apply(image: &Bitmap, backdrop: &Backdrop) -> Result<Bitmap> {
         None,
     );
     let (width, height) = (target.width(), target.height());
-    Ok(Bitmap::new(width, height, scale, target.take())?.with_icc(image.icc.as_deref().cloned()))
+    let framed = Bitmap::new(width, height, scale, target.take())?;
+    let framed = framed.with_icc(image.icc.as_deref().cloned());
+    Ok(framed.lit_like(image, (padding as u32, padding as u32), &[]))
 }
 
 #[cfg(test)]

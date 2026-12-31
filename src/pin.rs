@@ -372,7 +372,7 @@ impl Pin {
         cx.background_spawn(async move {
             let write = || -> anyhow::Result<()> {
                 std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
-                std::fs::write(&path, image.to_png()?)?;
+                std::fs::write(&path, image.to_kept_png()?)?;
                 Ok(())
             };
             if let Err(error) = write() {

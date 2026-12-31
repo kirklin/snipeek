@@ -9,6 +9,7 @@ pub mod color;
 pub mod cover;
 pub mod diff;
 mod geometry;
+pub mod glow;
 pub mod labels;
 pub mod layout;
 pub mod measure;

@@ -102,11 +102,11 @@ impl History {
             ],
         )?;
         let id = change.last_insert_rowid();
-        std::fs::write(self.folder.join(format!("{id}.png")), image.to_png()?)?;
+        std::fs::write(self.folder.join(format!("{id}.png")), image.to_kept_png()?)?;
         if let Some((screen, _)) = screen {
             std::fs::write(
                 self.folder.join(format!("{id}.screen.png")),
-                screen.to_png()?,
+                screen.to_kept_png()?,
             )?;
         }
         change.commit()?;

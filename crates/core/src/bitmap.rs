@@ -8,6 +8,11 @@ use image::codecs::webp::WebPEncoder;
 use image::{ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader, RgbaImage};
 
 use crate::Rect;
+use crate::glow::Glow;
+
+/// The chunk of a PNG that has the light above white. By its name other programs know that they
+/// may pass over it, and that it is worth nothing once the pixels are changed.
+const GLOW: &[u8; 4] = b"glOW";
 
 /// An image in memory: RGBA, eight bits a channel, color multiplied by alpha.
 ///
@@ -21,6 +26,8 @@ pub struct Bitmap {
     pub scale: f32,
     pub pixels: Arc<Vec<u8>>,
     pub icc: Option<Arc<Vec<u8>>>,
+    /// How much brighter than this the screen was, where it showed HDR.
+    pub glow: Option<Arc<Glow>>,
 }
 
 impl Bitmap {
@@ -37,6 +44,7 @@ impl Bitmap {
             scale,
             pixels: Arc::new(pixels),
             icc: None,
+            glow: None,
         })
     }
 
@@ -67,13 +75,15 @@ impl Bitmap {
             let start = row * stride + left * 4;
             pixels.extend_from_slice(&self.pixels[start..start + width * 4]);
         }
-        Ok(Self {
+        let part = Self {
             width: width as u32,
             height: height as u32,
             scale: self.scale,
             pixels: Arc::new(pixels),
             icc: self.icc.clone(),
-        })
+            glow: None,
+        };
+        Ok(part.with_glow(self.glow_after(|map| map.crop(area))))
     }
 
     /// The image in the middle of a larger one that is empty around it, and where it lies there.
@@ -93,6 +103,8 @@ impl Bitmap {
         }
         let mut whole = Self::new(width, height, self.scale, pixels)?;
         whole.icc = self.icc.clone();
+        let glow = self.glow_after(|map| Ok(map.in_middle_of(width, height)?.0));
+        let whole = whole.with_glow(glow);
         let area = Rect::new(
             left as f32,
             top as f32,
@@ -121,6 +133,15 @@ impl Bitmap {
         Ok(png)
     }
 
+    /// A PNG that also has the light above white, for files that stay with Snipeek.
+    pub fn to_kept_png(&self) -> Result<Vec<u8>> {
+        let mut png = self.to_png()?;
+        if let Some(glow) = &self.glow {
+            insert(&mut png, GLOW, &glow.to_bytes()?);
+        }
+        Ok(png)
+    }
+
     /// A smaller file than a PNG that is as exact.
     pub fn to_webp(&self) -> Result<Vec<u8>> {
         let mut webp = Vec::new();
@@ -146,23 +167,37 @@ impl Bitmap {
                 .set_icc_profile(icc.to_vec())
                 .context("JPEG takes no color profile")?;
         }
-        let on_white = |pixel: &[u8; 4]| {
-            let rest = 255 - pixel[3];
-            [pixel[0], pixel[1], pixel[2]].map(|channel| channel.saturating_add(rest))
-        };
-        let pixels: Vec<u8> = self
-            .pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(on_white)
+        let whole = self.on_white();
+        let pixels = whole.pixels.as_chunks::<4>().0.iter();
+        let pixels: Vec<u8> = pixels
+            .flat_map(|[red, green, blue, _]| [*red, *green, *blue])
             .collect();
         encoder.write_image(&pixels, self.width, self.height, ExtendedColorType::Rgb8)?;
         Ok(jpeg)
     }
 
+    /// The image on white, for files that have nothing transparent.
+    pub fn on_white(&self) -> Self {
+        let mut pixels = self.pixels.to_vec();
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            let rest = 255 - pixel[3];
+            *pixel = pixel.map(|channel| channel.saturating_add(rest));
+        }
+        Self {
+            pixels: Arc::new(pixels),
+            ..self.clone()
+        }
+    }
+
     /// Reads an image file. Files do not say how dense they are, so `scale` is up to the caller.
     pub fn decode(bytes: &[u8], scale: f32) -> Result<Self> {
+        let image = Self::decode_plain(bytes, scale)?;
+        // Without it the picture is still worth something.
+        let glow = chunk(bytes, GLOW).and_then(|glow| Glow::from_bytes(glow).ok());
+        Ok(image.with_glow(glow))
+    }
+
+    pub(crate) fn decode_plain(bytes: &[u8], scale: f32) -> Result<Self> {
         let mut decoder = ImageReader::new(Cursor::new(bytes))
             .with_guessed_format()?
             .into_decoder()?;
@@ -241,6 +276,7 @@ impl Bitmap {
             scale: self.scale * width as f32 / self.width as f32,
             pixels: Arc::new(resized.into_raw()),
             icc: self.icc.clone(),
+            glow: None,
         })
     }
 
@@ -248,7 +284,7 @@ impl Bitmap {
         &self,
         columns: usize,
         rows: usize,
-        from: impl Fn(usize, usize) -> (usize, usize),
+        from: impl Fn(usize, usize) -> (usize, usize) + Copy,
     ) -> Self {
         let source = self.pixels.as_chunks::<4>().0;
         let mut pixels = Vec::with_capacity(self.pixels.len());
@@ -258,25 +294,30 @@ impl Bitmap {
                 pixels.extend_from_slice(&source[y * self.width as usize + x]);
             }
         }
-        Self {
+        let image = Self {
             width: columns as u32,
             height: rows as u32,
+            scale: self.scale,
             pixels: Arc::new(pixels),
-            ..self.clone()
-        }
+            icc: self.icc.clone(),
+            glow: None,
+        };
+        image.with_glow(self.glow_after(|map| Ok(map.rearrange(columns, rows, from))))
     }
 }
 
 /// Notes in a PNG how dense its pixels are, so a capture of a Retina display opens at the size it
 /// had on screen.
 fn write_density(png: &mut Vec<u8>, scale: f32) {
+    let per_meter = ((72. * scale / 0.0254).round() as u32).to_be_bytes();
+    insert(png, b"pHYs", &[&per_meter[..], &per_meter, &[1]].concat());
+}
+
+/// Puts a chunk into a PNG.
+fn insert(png: &mut Vec<u8>, name: &[u8; 4], data: &[u8]) {
     // The signature and the header, which always comes first, take up 33 bytes.
     const AFTER_HEADER: usize = 33;
-    let per_meter = (72. * scale / 0.0254).round() as u32;
-    let mut chunk = b"pHYs".to_vec();
-    chunk.extend(per_meter.to_be_bytes());
-    chunk.extend(per_meter.to_be_bytes());
-    chunk.push(1);
+    let chunk = [name, data].concat();
     let check = !chunk.iter().fold(u32::MAX, |mut check, byte| {
         check ^= u32::from(*byte);
         for _ in 0..8 {
@@ -284,9 +325,23 @@ fn write_density(png: &mut Vec<u8>, scale: f32) {
         }
         check
     });
-    let length = (chunk.len() as u32 - 4).to_be_bytes();
-    let bytes = length.into_iter().chain(chunk).chain(check.to_be_bytes());
+    let length = (data.len() as u32).to_be_bytes();
+    let bytes = [&length[..], &chunk, &check.to_be_bytes()].concat();
     png.splice(AFTER_HEADER..AFTER_HEADER, bytes);
+}
+
+/// What a PNG has in the first chunk of a name.
+fn chunk<'a>(png: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
+    let mut rest = png.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
+    loop {
+        let (length, after) = rest.split_first_chunk()?;
+        let (own, after) = after.split_first_chunk::<4>()?;
+        let (data, after) = after.split_at_checked(u32::from_be_bytes(*length) as usize)?;
+        if own == name {
+            return Some(data);
+        }
+        rest = after.get(4..)?;
+    }
 }
 
 impl Bitmap {

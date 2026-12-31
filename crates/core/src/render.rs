@@ -330,10 +330,11 @@ pub fn flatten(base: &Bitmap, items: &[Annotation]) -> Result<Bitmap> {
             None,
         );
     }
-    Ok(Bitmap {
+    let image = Bitmap {
         pixels: target.take().into(),
         ..base.clone()
-    })
+    };
+    Ok(image.lit_like(base, (0, 0), items))
 }
 
 /// Black or white, whichever stands out more on a color.
