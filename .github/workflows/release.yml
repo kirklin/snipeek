@@ -1,8 +1,9 @@
 name: Release
 
-# Pushing a tag such as v0.1.0 builds Snipeek.app and puts the package in a draft
-# of a release. scripts/publish.sh signs it and makes it public. Started by hand,
-# it builds the package of any branch and keeps it with the run for two weeks.
+# Pushing a tag such as v0.1.0 builds Snipeek.app, signs what tells about it, and
+# publishes both. Every Snipeek that is installed updates itself from there.
+# Started by hand, it does the same without publishing anything, and keeps the
+# package with the run for two weeks.
 
 on:
   push:
@@ -72,20 +73,31 @@ jobs:
           grep "is ready" answer.txt
 
   release:
-    if: github.ref_type == 'tag'
     needs: [build, oldest]
-    runs-on: ubuntu-latest
+    # What signs is written in Swift.
+    runs-on: macos-26
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           pattern: Snipeek-*
+          path: package
           merge-multiple: true
           skip-decompress: true
 
-      - name: Draft the release
+      # Snipeek installs only what this names; see src/update.rs.
+      - name: Check and sign the package
+        env:
+          SNIPEEK_UPDATE_SECRET: ${{ secrets.SNIPEEK_UPDATE_SECRET }}
+        run: ./scripts/sign-release.sh package/Snipeek-*.zip
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" Snipeek-*.zip --draft --verify-tag --title "Snipeek $GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" package/* --verify-tag --title "Snipeek $GITHUB_REF_NAME" --generate-notes

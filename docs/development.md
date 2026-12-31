@@ -82,20 +82,14 @@ macOS 没有公开的方法关闭系统快捷键。`crates/platform/src/system_k
 
 最低支持 macOS 15，由 `.cargo/config.toml` 和 `assets/Info.plist` 指定。使用更新的系统接口前，先判断系统版本。安装包在 macOS 26 上构建，发布前会在 macOS 15 上运行一次。
 
-发布新版本时，先更改各个 `Cargo.toml` 中的版本号并提交，再推送同名标签。GitHub Actions 构建安装包并放进 Releases 的草稿，此时还不会公开：
+发布新版本时，先更改各个 `Cargo.toml` 中的版本号并提交，再推送同名标签。GitHub Actions 会构建、检查并签名安装包，然后公开发布，已安装的 Snipeek 随后开始更新：
 
 ```bash
 git tag v0.1.0
 git push origin v0.1.0
 ```
 
-构建完成后，在保存更新私钥的 Mac 上签名并公开。这一步会检查安装包的版本、更新地址和公钥，公开后已安装的 Snipeek 开始更新：
-
-```bash
-./scripts/publish.sh
-```
-
-不发布也可以构建安装包：在 Actions 页面手动运行 Release，安装包随这次运行保留 14 天。
+不发布也可以构建安装包：在 Actions 页面手动运行 Release，同样会检查和签名，安装包随这次运行保留 14 天。
 
 安装包没有经过 Apple 公证，用浏览器下载后，第一次打开时系统会拦截。用 `gh` 下载和自动更新则不会：
 
@@ -121,16 +115,12 @@ gh release download --repo kirklin/snipeek --pattern '*.zip'
 
 Snipeek 启动 10 秒后检查一次，之后每天检查一次。签名、大小、SHA-256、应用标识符和版本号都正确才会安装，先复制到同一磁盘再整体替换，中途失败时保留原来的版本。
 
-签名密钥只生成过一次，私钥在钥匙串中，公钥在 `assets/Info.plist` 中。要发布自己修改的版本时，先更改更新地址，再生成自己的密钥：
+私钥在仓库的 secrets 中，名为 `SNIPEEK_UPDATE_SECRET`，公钥在 `assets/Info.plist` 中。`scripts/sign-release.sh` 在发布时签名，没有私钥时停止发布。
+
+不要更换或删除私钥，否则已安装的 Snipeek 无法再自动更新。GitHub 不会再显示它的内容。要发布自己修改的版本时，先把更新地址改为自己的仓库，再生成自己的密钥：
 
 ```bash
 ./scripts/update-key.sh
-```
-
-私钥要另外备份，丢失后已安装的 Snipeek 无法再自动更新。查看私钥：
-
-```bash
-security find-generic-password -s snipeek-update-key -w
 ```
 
 ## 许可证
