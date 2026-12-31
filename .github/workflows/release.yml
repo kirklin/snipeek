@@ -1,7 +1,7 @@
 name: Release
 
-# Pushing a tag such as v0.1.0 builds Snipeek.app and puts the package in a
-# release, which only those can see who can see this repository. Started by hand,
+# Pushing a tag such as v0.1.0 builds Snipeek.app and puts the package in a draft
+# of a release. scripts/publish.sh signs it and makes it public. Started by hand,
 # it builds the package of any branch and keeps it with the run for two weeks.
 
 on:
@@ -84,8 +84,8 @@ jobs:
           merge-multiple: true
           skip-decompress: true
 
-      - name: Publish the release
+      - name: Draft the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" Snipeek-*.zip --verify-tag --title "Snipeek $GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" Snipeek-*.zip --draft --verify-tag --title "Snipeek $GITHUB_REF_NAME" --generate-notes

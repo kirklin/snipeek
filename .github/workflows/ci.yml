@@ -1,7 +1,6 @@
 name: CI
 
-# Checks every push. Minutes on macOS count ten times in a private repository, so
-# changes of the documentation alone are left out.
+# Checks every push, except those that only change the documentation.
 
 on:
   push:

@@ -82,16 +82,22 @@ macOS 没有公开的方法关闭系统快捷键。`crates/platform/src/system_k
 
 最低支持 macOS 15，由 `.cargo/config.toml` 和 `assets/Info.plist` 指定。使用更新的系统接口前，先判断系统版本。安装包在 macOS 26 上构建，发布前会在 macOS 15 上运行一次。
 
-发布新版本时，先更改 `Cargo.toml` 中的版本号并提交，再推送同名标签，安装包会放进仓库的 Releases：
+发布新版本时，先更改各个 `Cargo.toml` 中的版本号并提交，再推送同名标签。GitHub Actions 构建安装包并放进 Releases 的草稿，此时还不会公开：
 
 ```bash
 git tag v0.1.0
 git push origin v0.1.0
 ```
 
+构建完成后，在保存更新私钥的 Mac 上签名并公开。这一步会检查安装包的版本、更新地址和公钥，公开后已安装的 Snipeek 开始更新：
+
+```bash
+./scripts/publish.sh
+```
+
 不发布也可以构建安装包：在 Actions 页面手动运行 Release，安装包随这次运行保留 14 天。
 
-仓库私有，只有能访问仓库的账号可以下载。安装包没有经过 Apple 公证，用浏览器下载后系统会拦截，用 `gh` 下载则不会：
+安装包没有经过 Apple 公证，用浏览器下载后，第一次打开时系统会拦截。用 `gh` 下载和自动更新则不会：
 
 ```bash
 gh release download --repo kirklin/snipeek --pattern '*.zip'
@@ -101,36 +107,30 @@ gh release download --repo kirklin/snipeek --pattern '*.zip'
 
 更新地址和公钥写在 `assets/Info.plist` 的 `SnipeekUpdateFeed` 和 `SnipeekUpdateKey` 中，其中一项为空时没有更新功能，也不显示相关设置。直接用 `cargo run` 运行时同样没有。
 
-更新地址指向 `newest`，安装包和它放在一起。`newest` 的第一行是 Ed25519 签名，其余是被签名的内容：
+更新地址指向最新一次发布中的 `newest`，安装包和它放在一起。`newest` 的第一行是 Ed25519 签名，其余是被签名的内容：
 
 ```json
 {
   "digest" : "安装包的 SHA-256",
-  "package" : "Snipeek-0.1.6.zip",
+  "package" : "Snipeek-0.1.7.zip",
   "size" : 7730120,
   "system" : "15.0",
-  "version" : "0.1.6"
+  "version" : "0.1.7"
 }
 ```
 
 Snipeek 启动 10 秒后检查一次，之后每天检查一次。签名、大小、SHA-256、应用标识符和版本号都正确才会安装，先复制到同一磁盘再整体替换，中途失败时保留原来的版本。
 
-第一次发布前生成密钥，只需一次。私钥存入钥匙串，公钥写入 `assets/Info.plist`：
+签名密钥只生成过一次，私钥在钥匙串中，公钥在 `assets/Info.plist` 中。要发布自己修改的版本时，先更改更新地址，再生成自己的密钥：
 
 ```bash
 ./scripts/update-key.sh
 ```
 
-请另外备份私钥，丢失后已安装的 Snipeek 无法再自动更新。查看私钥：
+私钥要另外备份，丢失后已安装的 Snipeek 无法再自动更新。查看私钥：
 
 ```bash
 security find-generic-password -s snipeek-update-key -w
-```
-
-GitHub Actions 构建完成后，在保存私钥的 Mac 上公开发布。安装包会放进更新地址所在的公开仓库，已安装的 Snipeek 从那里更新：
-
-```bash
-./scripts/publish.sh
 ```
 
 ## 许可证

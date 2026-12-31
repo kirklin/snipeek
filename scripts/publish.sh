@@ -1,5 +1,5 @@
 #!/bin/sh
-# 公开发布当前版本。取 GitHub Actions 构建的安装包，签名后放进公开的仓库，已安装的 Snipeek 会从那里更新。
+# 公开发布当前版本。GitHub Actions 把安装包放进草稿，这里检查并签名后公开，已安装的 Snipeek 会从那里更新。
 set -e
 cd "$(dirname "$0")/.."
 
@@ -19,7 +19,7 @@ repository=$(echo "$feed" | sed -n 's|^https://github.com/\([^/]*/[^/]*\)/releas
 
 folder=$(mktemp -d)
 trap 'rm -rf "$folder"' EXIT
-gh release download "v$version" --repo kirklin/snipeek --pattern '*.zip' --dir "$folder"
+gh release download "v$version" --repo "$repository" --pattern '*.zip' --dir "$folder"
 package=$folder/Snipeek-$version.zip
 ditto -x -k "$package" "$folder/unpacked"
 app=$folder/unpacked/Snipeek.app
@@ -36,4 +36,6 @@ SNIPEEK_UPDATE_SECRET=$(security find-generic-password -s snipeek-update-key -w)
 export SNIPEEK_UPDATE_SECRET
 swift scripts/sign.swift sign "$package" "$version" "$system" "$key"
 unset SNIPEEK_UPDATE_SECRET
-gh release create "v$version" "$package" "$folder/newest" --repo "$repository" --title "Snipeek $version" --notes ""
+# 先放签名再公开，这样公开的版本始终可以更新。
+gh release upload "v$version" "$folder/newest" --repo "$repository" --clobber
+gh release edit "v$version" --repo "$repository" --draft=false --latest
