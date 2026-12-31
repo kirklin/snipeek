@@ -16,6 +16,7 @@ pub mod ocr;
 pub mod panel;
 pub mod pasteboard;
 pub mod record;
+pub mod system_keys;
 pub mod touch;
 pub mod translate;
 pub mod tray;

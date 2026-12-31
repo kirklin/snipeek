@@ -13,6 +13,8 @@ use snipeek_core::text::Font;
 #[serde(rename_all = "snake_case")]
 pub enum Command {
     Capture,
+    /// Captures the whole display with the mouse at once.
+    Screen,
     DelayedCapture,
     Pin,
     Text,
@@ -27,8 +29,9 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Capture,
+        Self::Screen,
         Self::DelayedCapture,
         Self::Pin,
         Self::Text,
@@ -45,6 +48,7 @@ impl Command {
     pub fn id(self) -> &'static str {
         match self {
             Self::Capture => "capture",
+            Self::Screen => "screen",
             Self::DelayedCapture => "delayed_capture",
             Self::Pin => "pin",
             Self::Text => "text",
@@ -136,6 +140,10 @@ pub struct Settings {
     /// them again.
     #[serde(default = "first_with_keys")]
     pub given_keys: BTreeSet<Command>,
+    /// Whether the keys macOS has for screenshots work here while Snipeek runs.
+    pub system_keys: bool,
+    /// Whether that was offered once.
+    pub offered_system_keys: bool,
     pub language: Language,
     pub theme: ThemeChoice,
     /// Whether new versions are looked for and downloaded without being asked for.
@@ -189,6 +197,13 @@ pub struct Settings {
 /// How files are named until another way is chosen.
 pub const FILE_NAME: &str = "Snipeek {date} {time}";
 
+/// The keys macOS has for screenshots, and what they do here once they are taken from it.
+pub const SYSTEM_KEYS: [(Command, &str); 3] = [
+    (Command::Screen, "shift+cmd+Digit3"),
+    (Command::Capture, "shift+cmd+Digit4"),
+    (Command::Record, "shift+cmd+Digit5"),
+];
+
 /// The keys Snipeek has until others are chosen.
 pub fn default_shortcuts() -> BTreeMap<Command, String> {
     let shortcuts = [
@@ -215,6 +230,8 @@ impl Default for Settings {
         Self {
             shortcuts: default_shortcuts(),
             given_keys: default_shortcuts().into_keys().collect(),
+            system_keys: false,
+            offered_system_keys: false,
             language: Language::default(),
             theme: ThemeChoice::default(),
             automatic_updates: true,
@@ -251,6 +268,20 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The keys of the system that work here, except for those that were given to something else.
+    pub fn taken_keys(&self) -> impl Iterator<Item = (Command, &'static str)> {
+        let keys = SYSTEM_KEYS.into_iter().filter(|_| self.system_keys);
+        keys.filter(|(_, keys)| self.shortcuts.values().all(|own| own != keys))
+    }
+
+    /// What keys do here.
+    pub fn command_of(&self, keys: &str) -> Option<Command> {
+        let own = self.shortcuts.iter().find(|(_, own)| *own == keys);
+        let taken = || self.taken_keys().find(|(_, taken)| *taken == keys);
+        own.map(|(command, _)| *command)
+            .or_else(|| taken().map(|(command, _)| command))
+    }
+
     fn path(home: &Path) -> PathBuf {
         home.join("settings.json")
     }
@@ -342,6 +373,22 @@ mod tests {
         let settings = load(r#"{"shortcuts": {"record": "alt+F2"}}"#);
         assert_eq!(keys(&settings, Command::Record), Some("alt+F2".into()));
         assert_eq!(keys(&settings, Command::Translate), None);
+    }
+
+    #[test]
+    fn keys_of_the_system_come_after_those_that_were_chosen() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.taken_keys().count(), 0);
+        settings.system_keys = true;
+        assert_eq!(settings.taken_keys().count(), 3);
+        let text = "shift+cmd+Digit5".to_owned();
+        settings.shortcuts.insert(Command::Text, text);
+        let taken: Vec<_> = settings.taken_keys().map(|(command, _)| command).collect();
+        assert_eq!(taken, [Command::Screen, Command::Capture]);
+        let command = |number| settings.command_of(&format!("shift+cmd+Digit{number}"));
+        assert_eq!(command(3), Some(Command::Screen));
+        assert_eq!(command(5), Some(Command::Text));
+        assert_eq!(command(6), None);
     }
 
     #[test]

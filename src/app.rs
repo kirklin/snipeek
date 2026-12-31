@@ -11,6 +11,7 @@ use gpui::{
 };
 use snipeek_core::ocr::TextLine;
 use snipeek_core::{Bitmap, Rect};
+use snipeek_platform::capture::DisplayShot;
 use snipeek_platform::hotkeys::{Conflict, Hotkeys};
 use snipeek_platform::tray::{Entry, Tray};
 use snipeek_platform::{capture, codes, motion, ocr, windows};
@@ -19,14 +20,16 @@ use snipeek_store::{Command, History, Settings};
 use crate::countdown::{self, Countdown};
 use crate::gallery::{self, Gallery};
 use crate::lang::{self, tr};
+use crate::output::Product;
 use crate::overlay::{self, Mode, Overlay};
 use crate::pin::{self, Pin};
 use crate::preferences::{self, Page, Preferences};
 use crate::recorder::Recorder;
+use crate::system_keys::{self, SystemKeys};
 use crate::theme::Theme;
 use crate::thumbnail::{self, Thumbnail};
 use crate::update::{self, Ready, Updates};
-use crate::{logo, notice, output, shortcut};
+use crate::{logo, notice, output, shortcut, touch};
 
 pub struct Snipeek {
     pub home: PathBuf,
@@ -41,6 +44,7 @@ pub struct Snipeek {
     pub hotkeys: Hotkeys<Command>,
     /// The commands whose keys someone else uses, too.
     pub conflicts: HashMap<Command, Conflict>,
+    pub system_keys: SystemKeys,
     /// Whether the shortcuts are off because new keys are being chosen.
     pub choosing_keys: bool,
     pub recorder: Option<WindowHandle<Recorder>>,
@@ -88,7 +92,7 @@ pub fn start(cx: &mut App) -> Result<()> {
     let (tray, chosen) = Tray::new(
         &logo::mask(36),
         36,
-        &menu(&settings, &HashMap::new(), false, false, None),
+        &menu(&settings, &HashMap::new(), &[], false, false, None),
     )?;
     let keep_days = settings.keep_days;
     cx.set_global(Snipeek {
@@ -103,6 +107,7 @@ pub fn start(cx: &mut App) -> Result<()> {
         countdown: None,
         hotkeys,
         conflicts: HashMap::new(),
+        system_keys: SystemKeys::default(),
         choosing_keys: false,
         recorder: None,
         gallery: None,
@@ -112,15 +117,18 @@ pub fn start(cx: &mut App) -> Result<()> {
         pins_hidden: false,
         capturing: false,
     });
+    system_keys::start(cx);
     register_shortcuts(cx);
     refresh_menu(cx);
     let snipeek = Snipeek::get(cx);
-    if !snipeek.conflicts.is_empty() {
-        let used = snipeek.settings.shortcuts.iter();
-        let keys: Vec<String> = used
-            .filter(|(command, _)| snipeek.conflicts.contains_key(command))
-            .map(|(_, keys)| shortcut::label(keys))
-            .collect();
+    let used = snipeek.settings.shortcuts.iter();
+    let own = used.filter(|(command, _)| snipeek.conflicts.contains_key(command));
+    let of_the_system = snipeek.system_keys.conflicts.iter();
+    let keys: Vec<String> = own
+        .map(|(_, keys)| shortcut::label(keys))
+        .chain(of_the_system.map(|(keys, _)| shortcut::label(keys)))
+        .collect();
+    if !keys.is_empty() {
         let keys = keys.join(tr("、", ", "));
         notice::show(
             tr(
@@ -210,6 +218,7 @@ pub fn register_shortcuts(cx: &mut App) {
     Snipeek::update(cx, |snipeek| {
         snipeek.choosing_keys = false;
         snipeek.conflicts.clear();
+        snipeek.system_keys.conflicts.clear();
         for command in Command::ALL {
             snipeek.hotkeys.clear(&command);
         }
@@ -218,13 +227,19 @@ pub fn register_shortcuts(cx: &mut App) {
                 snipeek.conflicts.insert(*command, conflict);
             }
             // Keys of the system can be registered, and work once they are turned off there.
-            let _ = snipeek.hotkeys.set(*command, keys);
+            let _ = snipeek.hotkeys.add(*command, keys);
+        }
+        for (command, keys) in snipeek.settings.taken_keys() {
+            if let Some(conflict) = snipeek.hotkeys.conflict(keys) {
+                snipeek.system_keys.conflicts.push((keys, conflict));
+            }
+            let _ = snipeek.hotkeys.add(command, keys);
         }
     });
 }
 
-/// Takes the keys another app had as soon as it is closed, and follows what the system says about
-/// motion.
+/// Takes the keys another app had as soon as it is closed, holds those of the system, and follows
+/// what that says about motion.
 fn watch(cx: &mut App) {
     cx.spawn(async move |cx| {
         loop {
@@ -232,11 +247,21 @@ fn watch(cx: &mut App) {
             cx.update(|cx| {
                 cx.set_reduce_motion(motion::is_reduced());
                 let snipeek = Snipeek::get(cx);
+                let changed = |keys: &str, conflict: &Conflict| {
+                    snipeek.hotkeys.conflict(keys) != Some(*conflict)
+                };
                 let is_free = |(command, conflict): (&Command, &Conflict)| {
                     let keys = snipeek.settings.shortcuts.get(command);
-                    keys.is_some_and(|keys| snipeek.hotkeys.conflict(keys) != Some(*conflict))
+                    keys.is_some_and(|keys| changed(keys, conflict))
                 };
-                if !snipeek.choosing_keys && snipeek.conflicts.iter().any(is_free) {
+                let are_lost = system_keys::are_lost(snipeek);
+                let mut of_the_system = snipeek.system_keys.conflicts.iter();
+                let any_free = snipeek.conflicts.iter().any(is_free)
+                    || of_the_system.any(|(keys, conflict)| changed(keys, conflict));
+                if !snipeek.choosing_keys && (are_lost || any_free) {
+                    if let Err(error) = Snipeek::update(cx, system_keys::settle) {
+                        eprintln!("the system has its screenshot keys again: {error:#}");
+                    }
                     register_shortcuts(cx);
                     refresh_menu(cx);
                     cx.refresh_windows();
@@ -250,6 +275,7 @@ fn watch(cx: &mut App) {
 pub fn title(command: Command) -> &'static str {
     match command {
         Command::Capture => tr("截图", "Capture"),
+        Command::Screen => tr("全屏截图", "Capture whole screen"),
         Command::DelayedCapture => tr("延时截图", "Delayed capture"),
         Command::Pin => tr("贴图", "Pin clipboard"),
         Command::Text => tr("识别文字", "Recognize text"),
@@ -267,6 +293,7 @@ pub fn title(command: Command) -> &'static str {
 fn menu(
     settings: &Settings,
     conflicts: &HashMap<Command, Conflict>,
+    lost: &[(&str, Conflict)],
     any_through: bool,
     recording: bool,
     update: Option<&Ready>,
@@ -289,10 +316,17 @@ fn menu(
             .shortcuts
             .get(&command)
             .filter(|_| !conflicts.contains_key(&command))
-            .cloned(),
+            .cloned()
+            .or_else(|| {
+                let mut taken = settings.taken_keys();
+                let is_lost = |keys: &str| lost.iter().any(|(other, _)| *other == keys);
+                let (_, keys) = taken.find(|(other, keys)| *other == command && !is_lost(keys))?;
+                Some(keys.into())
+            }),
     };
     let mut entries = vec![
         item(Command::Capture),
+        item(Command::Screen),
         item(Command::DelayedCapture),
         item(Command::Text),
         item(Command::Translate),
@@ -344,6 +378,7 @@ pub fn refresh_menu(cx: &mut App) {
     if let Err(error) = snipeek.tray.set_menu(&menu(
         &snipeek.settings,
         &snipeek.conflicts,
+        &snipeek.system_keys.conflicts,
         any_through,
         recording,
         snipeek.updates.ready.as_ref(),
@@ -389,6 +424,7 @@ fn choose(id: &str, cx: &mut App) {
 pub fn run(command: Command, cx: &mut App) {
     match command {
         Command::Capture => capture(Mode::Capture, None, cx),
+        Command::Screen => capture_screen(cx),
         Command::DelayedCapture => capture_later(None, cx),
         Command::Text => capture(Mode::Text, None, cx),
         Command::Translate => capture(Mode::Translate, None, cx),
@@ -450,12 +486,58 @@ pub fn capture_later(area: Option<(u32, Rect)>, cx: &mut App) {
     countdown::start(delay, move |cx| capture(Mode::Capture, area, cx), cx);
 }
 
+/// Makes ready for a capture, unless one is on its way.
+fn begin(cx: &mut App) -> bool {
+    let busy = Snipeek::update(cx, |snipeek| {
+        let busy = snipeek.capturing || !snipeek.overlays.is_empty();
+        // What is open already does not reset this.
+        snipeek.capturing |= !busy;
+        busy
+    });
+    if !busy {
+        // The small picture of the last capture would be in this one.
+        thumbnail::close(cx);
+    }
+    !busy
+}
+
 fn capture_options(cx: &App) -> capture::Options {
     let settings = &Snipeek::get(cx).settings;
     capture::Options {
         pointer: settings.show_pointer,
         hdr: settings.hdr,
     }
+}
+
+/// Copies the whole display with the mouse at once.
+fn capture_screen(cx: &mut App) {
+    if !capture::has_permission() {
+        preferences::open(Page::Access, cx);
+        return;
+    }
+    if !begin(cx) {
+        return;
+    }
+    let (at, options) = (touch::pointer(), capture_options(cx));
+    cx.spawn(async move |cx| {
+        let taken = cx
+            .background_spawn(async move {
+                let DisplayShot { image, .. } = capture::display_at(at, options)?;
+                let whole = Rect::new(0., 0., image.width as f32, image.height as f32);
+                Product::cut(&image, whole, &[])
+            })
+            .await;
+        cx.update(|cx| {
+            Snipeek::update(cx, |snipeek| snipeek.capturing = false);
+            match taken {
+                Ok(product) => output::copy(product, cx),
+                Err(error) => {
+                    output::failed(tr("未能截图", "Couldn’t capture the screen"), &error, cx)
+                }
+            }
+        });
+    })
+    .detach();
 }
 
 /// Freezes the screen and lets the user pick a part of it, which begins as `area` of a display.
@@ -473,17 +555,9 @@ fn capture(mode: Mode, area: Option<(u32, Rect)>, cx: &mut App) {
         overlay::close_all(cx);
         return;
     }
-    let busy = Snipeek::update(cx, |snipeek| {
-        let busy = snipeek.capturing || !snipeek.overlays.is_empty();
-        // What is open already does not reset this.
-        snipeek.capturing |= !busy;
-        busy
-    });
-    if busy {
+    if !begin(cx) {
         return;
     }
-    // The small picture of the last capture would be in this one.
-    thumbnail::close(cx);
     let mut options = capture_options(cx);
     options.pointer &= mode == Mode::Capture;
     // Long captures and recordings take pictures of their own.

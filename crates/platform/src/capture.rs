@@ -19,7 +19,7 @@ use objc2_screen_capture_kit::{
     SCCaptureResolutionType, SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent,
     SCStreamConfiguration, SCStreamConfigurationPreset, SCWindow,
 };
-use snipeek_core::{Bitmap, Rect};
+use snipeek_core::{Bitmap, Point, Rect};
 
 use crate::glow;
 
@@ -64,6 +64,16 @@ pub fn displays(options: Options) -> Result<Vec<DisplayShot>> {
         .iter()
         .map(|display| capture_display(&display, options))
         .collect()
+}
+
+/// Captures the display with a point on it, which is in points from the top left of the main one.
+pub fn display_at(at: Point, options: Options) -> Result<DisplayShot> {
+    let content = shareable_content()?;
+    let displays = unsafe { content.displays() }.to_vec();
+    let is_there =
+        |display: &&Retained<SCDisplay>| to_rect(unsafe { display.frame() }).contains(at);
+    let display = displays.iter().find(is_there).or(displays.first());
+    capture_display(display.context("there is no display")?, options)
 }
 
 /// The displays and where they lie, in points from the top left of the main one.

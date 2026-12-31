@@ -15,7 +15,7 @@ use snipeek_core::color::ColorFormat;
 use snipeek_platform::hotkeys::{self, Conflict};
 use snipeek_platform::{capture, elements, login};
 use snipeek_store::{
-    Command, FILE_NAME, FileType, Language, Settings, ThemeChoice, default_shortcuts,
+    Command, FILE_NAME, FileType, Language, SYSTEM_KEYS, Settings, ThemeChoice, default_shortcuts,
 };
 
 use crate::app::{self, Snipeek};
@@ -27,7 +27,7 @@ use crate::text_input::{TextEvent, TextInput};
 use crate::theme::{RADIUS, Theme};
 use crate::ui::{self, IconButton, IconName, TOP, Weight, icon, segments};
 use crate::update::{self, State};
-use crate::{logo, motion, output, recorder, shortcut, toolbar, touch};
+use crate::{logo, motion, output, recorder, shortcut, system_keys, toolbar, touch};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
@@ -257,7 +257,7 @@ impl Preferences {
                 let can_be_used = keys.contains('+') || keys.starts_with('F');
                 if !arrived && can_be_used && self.refused.is_none() {
                     let conflict = Snipeek::get(cx).hotkeys.conflict(keys);
-                    let text = refusal(keys, conflict.unwrap_or(Conflict::OtherApp));
+                    let text = refusal(keys, conflict.unwrap_or(Conflict::OtherApp), cx);
                     self.refused = Some((command, text));
                     cx.notify();
                 }
@@ -326,18 +326,15 @@ impl Preferences {
                 return cx.notify();
             }
         };
-        let used = &Snipeek::get(cx).settings.shortcuts;
-        let other = used
-            .iter()
-            .find(|(other, used)| **other != command && **used == keys);
-        if let Some((other, _)) = other {
-            let name = app::title(*other).trim_end_matches("...");
+        let other = Snipeek::get(cx).settings.command_of(&keys);
+        if let Some(other) = other.filter(|other| *other != command) {
+            let name = app::title(other).trim_end_matches("...");
             let text = tr(format!("已用于「{name}」"), format!("Used by {name}"));
             self.refused = Some((command, text));
             return cx.notify();
         }
         if let Some(conflict) = Snipeek::get(cx).hotkeys.conflict(&keys) {
-            self.refused = Some((command, refusal(&keys, conflict)));
+            self.refused = Some((command, refusal(&keys, conflict, cx)));
             return cx.notify();
         }
         self.set_keys(command, Some(keys), cx);
@@ -609,16 +606,21 @@ impl Preferences {
     }
 
     fn shortcuts(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let of_the_system = system_keys::can_be_taken().then(|| {
+            let row = self.system_keys_row(cx);
+            group("", vec![row], cx)
+        });
         let mut group = |heading: &'static str, commands: &[Command]| {
             let rows = commands.iter().map(|command| self.keys_row(*command, cx));
             let rows = rows.collect();
             group(heading, rows, cx)
         };
-        vec![
+        let own = [
             group(
                 tr("截图和录屏", "Capture and record"),
                 &[
                     Command::Capture,
+                    Command::Screen,
                     Command::DelayedCapture,
                     Command::Text,
                     Command::Translate,
@@ -629,7 +631,39 @@ impl Preferences {
             ),
             group(tr("贴图", "Pins"), &[Command::Pin, Command::TogglePins]),
             group(tr("其他", "Other"), &[Command::History, Command::Settings]),
-        ]
+        ];
+        of_the_system.into_iter().chain(own).collect()
+    }
+
+    /// Whether the keys macOS has for screenshots open Snipeek instead.
+    fn system_keys_row(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let danger = Theme::get(cx).danger;
+        let snipeek = Snipeek::get(cx);
+        let on = snipeek.settings.system_keys;
+        let conflicts = &snipeek.system_keys.conflicts;
+        let troubles = conflicts.iter().map(|(keys, conflict)| {
+            let trouble = refusal(keys, *conflict, cx);
+            div().text_color(danger).child(trouble)
+        });
+        let about = div()
+            .child(tr(
+                "开启后，⇧⌘3 全屏截图，⇧⌘4 截图，⇧⌘5 录屏。退出后恢复为系统截图。",
+                "⇧⌘3 captures the whole screen, ⇧⌘4 captures and ⇧⌘5 records with Snipeek. macOS gets them back when Snipeek quits.",
+            ))
+            .children(troubles);
+        row(
+            tr("接管系统截图键", "Use macOS’s screenshot keys"),
+            Some(about.into_any_element()),
+            ui::switch("system-keys", on, cx),
+            cx,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if this.listening.is_some() {
+                this.stop_listening(cx);
+            }
+            this.refused = None;
+            cx.defer(move |cx| system_keys::set(!on, cx));
+        }))
     }
 
     fn keys_row(&self, command: Command, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -640,6 +674,11 @@ impl Preferences {
             ..
         } = Snipeek::get(cx);
         let keys = settings.shortcuts.get(&command);
+        // Two shortcuts side by side would look like one that is long. What the switch above gives
+        // is told there.
+        let mut taken = settings.taken_keys();
+        let taken = taken.find(|(other, _)| *other == command);
+        let shown_keys = keys.map(String::as_str).or(taken.map(|(_, keys)| keys));
         let listening = self.listening == Some(command);
         let trouble: String = match &self.refused {
             Some((refused, text)) if *refused == command => text.clone(),
@@ -653,7 +692,7 @@ impl Preferences {
             let line = div().text_color(theme.danger).child(trouble);
             motion::appear(line, ("trouble", command as usize), -4.).into_any_element()
         });
-        let shown = match keys {
+        let shown = match shown_keys {
             _ if listening => div().child(tr("请按下快捷键", "Press the keys")),
             Some(keys) => ui::key_caps(shortcut::caps(keys), cx),
             None => div().child(tr("未设置", "Not set")),
@@ -671,7 +710,7 @@ impl Preferences {
             } else {
                 gpui::transparent_black()
             })
-            .text_color(if keys.is_some() && !listening {
+            .text_color(if shown_keys.is_some() && !listening {
                 theme.text
             } else {
                 theme.muted
@@ -1412,7 +1451,8 @@ impl Preferences {
         const ITEM: (f32, f32, f32) = (32., 2., 17.);
         let theme = Theme::get(cx);
         let snipeek = Snipeek::get(cx);
-        let has_conflicts = !snipeek.conflicts.is_empty();
+        let has_conflicts =
+            !snipeek.conflicts.is_empty() || !snipeek.system_keys.conflicts.is_empty();
         // A dot says from any page that something here does not work or waits to be done.
         let dot = |page: Page| match page {
             Page::Shortcuts if has_conflicts => Some(theme.danger),
@@ -1491,8 +1531,16 @@ fn in_use(conflict: Conflict) -> &'static str {
 }
 
 /// Why keys that were just pressed are not taken.
-fn refusal(keys: &str, conflict: Conflict) -> String {
+fn refusal(keys: &str, conflict: Conflict, cx: &App) -> String {
+    let is_among = SYSTEM_KEYS.iter().any(|(_, other)| *other == keys);
+    let is_on = Snipeek::get(cx).settings.system_keys;
     let (keys, why) = (shortcut::label(keys), in_use(conflict));
+    if conflict == Conflict::System && is_among && !is_on && system_keys::can_be_taken() {
+        return tr(
+            format!("{keys} {why}，请先开启「接管系统截图键」"),
+            format!("Turn on “Use macOS’s screenshot keys” to use {keys}"),
+        );
+    }
     tr(
         format!("{keys} {why}"),
         format!("{keys}: {}", why.to_lowercase().replace("macos", "macOS")),

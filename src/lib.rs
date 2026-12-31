@@ -21,6 +21,7 @@ pub mod recorder;
 pub mod scrub;
 pub mod shortcut;
 pub mod surface;
+pub mod system_keys;
 pub mod text_input;
 pub mod theme;
 pub mod thumbnail;

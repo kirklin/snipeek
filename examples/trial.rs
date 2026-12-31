@@ -32,6 +32,7 @@ use snipeek_platform::hotkeys::Conflict;
 use snipeek_platform::input;
 use snipeek_platform::panel;
 use snipeek_platform::pasteboard;
+use snipeek_platform::system_keys;
 use snipeek_platform::touch::{Phase, Touch};
 use snipeek_platform::windows::WindowInfo;
 use snipeek_store::NewShot;
@@ -45,10 +46,18 @@ const FRAME: Rect = Rect {
 
 fn main() {
     let mut arguments = std::env::args().skip(1);
+    // Those that were taken after all are given back like in the app.
+    if std::env::args().nth(1).as_deref() == Some(system_keys::GIVE_BACK) {
+        return system_keys::give_back_named(arguments.skip(1));
+    }
     let script = std::fs::read_to_string(arguments.next().expect("a script")).unwrap();
     let folder = PathBuf::from(arguments.next().expect("a folder"));
     // What the script copies must not end up on the clipboard of whoever runs it.
     pasteboard::use_own("com.snipeek.trial");
+    // Nor must the keys of the Mac do something else meanwhile, unless that is what is tried.
+    if std::env::var_os("TRIAL_SYSTEM_KEYS").is_none() {
+        system_keys::leave_alone();
+    }
     gpui_platform::application().run(move |cx| {
         app::start(cx).unwrap();
         cx.spawn(async move |cx| {
@@ -382,6 +391,7 @@ async fn step(line: &str, folder: &std::path::Path, cx: &mut AsyncApp) -> Result
         "prefer" => {
             cx.update(|cx| match rest[0] {
                 "hdr" => Snipeek::update_settings(cx, |settings| settings.hdr = true),
+                "system-keys" => snipeek::system_keys::set(true, cx),
                 "jpeg" => Snipeek::update_settings(cx, |settings| {
                     settings.file_type = snipeek_store::FileType::Jpeg;
                 }),

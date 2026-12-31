@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 pub use history::{History, NewShot, Shot};
 pub use settings::{
-    Command, FILE_NAME, FileType, Language, Settings, ThemeChoice, default_shortcuts,
+    Command, FILE_NAME, FileType, Language, SYSTEM_KEYS, Settings, ThemeChoice, default_shortcuts,
 };
 
 /// Where everything is kept. `SNIPEEK_HOME` moves it, as tests and trial runs do.

@@ -1,4 +1,11 @@
+use snipeek_platform::system_keys;
+
 fn main() {
+    // An earlier run ended without giving the keys back that it had from the system.
+    let mut arguments = std::env::args().skip(1);
+    if arguments.next().as_deref() == Some(system_keys::GIVE_BACK) {
+        return system_keys::give_back_named(arguments);
+    }
     // Packaging does the slow part of the first recognition of text, so that nobody waits for it.
     if std::env::args().any(|argument| argument == "--prepare") {
         if let Err(error) = snipeek_platform::codes::prepare() {

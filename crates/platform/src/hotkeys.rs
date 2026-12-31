@@ -86,6 +86,12 @@ pub fn held() -> Option<String> {
     Some(written(name, |(_, _, flag)| flags.contains(*flag)))
 }
 
+/// The keys of an event, unless it is a key that shortcuts cannot have.
+pub(crate) fn name(code: u16, held: CGEventFlags) -> Option<String> {
+    let (name, _) = KEYS.iter().find(|(_, key)| *key == code)?;
+    Some(written(name, |(_, _, flag)| held.contains(*flag)))
+}
+
 fn written(key: &str, is_held: impl Fn(&(&str, i64, CGEventFlags)) -> bool) -> String {
     let held = MODIFIERS.iter().filter(|modifier| is_held(modifier));
     let mut text: String = held.map(|(name, ..)| format!("{name}+")).collect();
@@ -118,15 +124,14 @@ impl<C: Clone + PartialEq> Hotkeys<C> {
         ))
     }
 
-    /// Gives `command` the keys, written like `cmd+shift+KeyA` or `F1`, in place of its old ones.
-    pub fn set(&mut self, command: C, keys: &str) -> Result<()> {
+    /// Gives `command` the keys, written like `cmd+shift+KeyA` or `F1`, beside those it has.
+    pub fn add(&mut self, command: C, keys: &str) -> Result<()> {
         let hotkey: HotKey = keys
             .parse()
             .with_context(|| format!("{keys} is not a shortcut"))?;
         self.manager
             .register(hotkey)
             .with_context(|| format!("{keys} is already taken"))?;
-        self.clear(&command);
         self.commands.insert(hotkey.id(), (hotkey, command));
         Ok(())
     }
@@ -151,6 +156,7 @@ impl<C: Clone + PartialEq> Hotkeys<C> {
         None
     }
 
+    /// Takes all keys away from `command`.
     pub fn clear(&mut self, command: &C) {
         self.commands.retain(|_, (hotkey, owner)| {
             let keep = owner != command;
