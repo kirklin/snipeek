@@ -1708,9 +1708,9 @@ impl Overlay {
                     .items_center()
                     .justify_center()
                     .rounded(px(RADIUS - 1.))
-                    .text_color(if holds { theme.text } else { theme.muted })
+                    .text_color(if holds { theme.chosen } else { theme.muted })
                     .when(holds, |choice| choice.bg(theme.track))
-                    .hover(|style| style.bg(theme.hover))
+                    .when(!holds, |choice| choice.hover(|style| style.bg(theme.hover)))
                     .child(format!("{across}:{down}"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_ratio((!holds).then_some(ratio), cx);

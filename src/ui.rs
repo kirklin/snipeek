@@ -2,9 +2,10 @@
 
 use gpui::{
     AnimationExt, AnyElement, AnyView, App, BorderStyle, Bounds, BoxShadow, ClickEvent, Context,
-    Div, ElementId, FontWeight, Hsla, IntoElement, MouseButton, ParentElement, PathBuilder, Pixels,
-    Point, Render, RenderOnce, SharedString, Stateful, Styled, TitlebarOptions, Window, canvas,
-    div, fill, hsla, point, prelude::*, px, quad,
+    Div, ElementId, FontWeight, Hsla, IntoElement, LineCap, MouseButton, ParentElement,
+    PathBuilder, PathStyle, Pixels, Point, Render, RenderOnce, SharedString, Stateful,
+    StrokeOptions, Styled, TitlebarOptions, Window, canvas, div, fill, hsla, point, prelude::*, px,
+    quad,
 };
 pub use lucide_icons::Icon as IconName;
 
@@ -68,6 +69,39 @@ fn drawing(
     div().size(px(size)).flex_none().child(picture.size_full())
 }
 
+/// A picture of which one corner has turned into blocks.
+fn mosaic(size: f32) -> Div {
+    const BLOCKS: [(f32, f32); 5] = [(0., 0.), (2., 0.), (1., 1.), (0., 2.), (2., 2.)];
+    drawing(size, |at, zoom, color, window| {
+        let mut line = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+            line_width: STROKE * zoom,
+            line_cap: LineCap::Round,
+            ..StrokeOptions::default()
+        }));
+        let round = point(px(2. * zoom), px(2. * zoom));
+        let turn = |line: &mut PathBuilder, from, to| {
+            line.line_to(from);
+            line.arc_to(round, px(0.), false, false, to);
+        };
+        line.move_to(at(14., 5.2));
+        turn(&mut line, at(14., 4.), at(12., 2.));
+        turn(&mut line, at(4., 2.), at(2., 4.));
+        turn(&mut line, at(2., 12.), at(4., 14.));
+        line.line_to(at(5.2, 14.));
+        if let Ok(line) = line.build() {
+            window.paint_path(line, color);
+        }
+        // Whole and half points keep the edges of the blocks sharp.
+        let side = (2.5 * zoom * 2.).round() / 2.;
+        let start = at(14., 14.) - point(px(side * 3.), px(side * 3.));
+        for (column, row) in BLOCKS {
+            let place = start + point(px(column * side), px(row * side));
+            let block = Bounds::new(place, gpui::size(px(side), px(side)));
+            window.paint_quad(fill(block, color));
+        }
+    })
+}
+
 /// A picture that is bright in the middle and dim around that.
 fn spotlight(size: f32) -> Div {
     drawing(size, |at, zoom, color, window| {
@@ -103,39 +137,6 @@ fn spotlight(size: f32) -> Div {
             BorderStyle::Solid,
         ));
     })
-}
-
-/// How strong the blocks of the mosaic are, which look like a picture that was made coarse.
-const BLOCKS: [[f32; 4]; 4] = [
-    [0.35, 1.00, 0.25, 0.80],
-    [1.00, 0.45, 0.85, 0.30],
-    [0.25, 0.80, 0.40, 1.00],
-    [0.90, 0.30, 1.00, 0.45],
-];
-
-fn mosaic(size: f32) -> Div {
-    // Whole and half points keep the edges of the blocks sharp.
-    let side = (size * 0.44).round() / 2.;
-    let blocks = canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let color = window.text_style().color;
-            for (row, strengths) in BLOCKS.iter().enumerate() {
-                for (column, strength) in strengths.iter().enumerate() {
-                    let at = point(px(column as f32 * side), px(row as f32 * side));
-                    let block = Bounds::new(bounds.origin + at, gpui::size(px(side), px(side)));
-                    window.paint_quad(fill(block, color.opacity(*strength)));
-                }
-            }
-        },
-    );
-    div()
-        .size(px(size))
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .child(blocks.size(px(side * 4.)))
 }
 
 /// The side of a square button, larger for fingers.
@@ -280,6 +281,7 @@ impl IconButton {
         self
     }
 
+    /// Whether it is in use, or the panel that belongs to it is open.
     pub fn chosen(mut self, chosen: bool) -> Self {
         self.chosen = chosen;
         self
@@ -318,7 +320,7 @@ impl RenderOnce for IconButton {
                 theme.text
             })
             .when(self.chosen, |button| {
-                button.bg(theme.strong).text_color(theme.on_strong)
+                button.bg(theme.track).text_color(theme.chosen)
             })
             .when(!self.chosen && !self.disabled, |button| {
                 button
@@ -395,9 +397,14 @@ pub fn small_button(
         .items_center()
         .justify_center()
         .rounded(px(RADIUS - 2.))
-        .when(chosen, |button| button.bg(theme.track))
-        .hover(|style| style.bg(theme.hover))
-        .active(|style| style.bg(theme.line))
+        .when(chosen, |button| {
+            button.bg(theme.track).text_color(theme.chosen)
+        })
+        .when(!chosen, |button| {
+            button
+                .hover(|style| style.bg(theme.hover))
+                .active(|style| style.bg(theme.line))
+        })
         .child(picture)
         .tooltip(move |_, cx| hint_view(hint.clone(), keys.clone(), cx))
 }

@@ -138,7 +138,7 @@ pub fn tools<H: EditorHost>(editor: &Editor, host: &Entity<H>, cx: &App) -> Div 
             });
         let theme = Theme::get(cx);
         let color = if is_current {
-            theme.on_strong
+            theme.chosen
         } else {
             theme.muted
         };
@@ -198,8 +198,8 @@ fn corner(color: Hsla) -> impl IntoElement {
     };
     canvas(|_, _, _| (), paint)
         .absolute()
-        .right(px(4.))
-        .bottom(px(4.))
+        .right(px(3.))
+        .bottom(px(3.))
         .size(px(4.))
 }
 
@@ -300,11 +300,12 @@ pub fn looks<H: EditorHost>(editor: &Editor, host: &Entity<H>, cx: &App) -> Opti
             (Form::Ellipse, "round", 6.5, tr("椭圆", "Ellipse")),
         ] {
             let chosen = look.form == form;
+            let color = if chosen { theme.chosen } else { theme.text };
             let outline = div()
                 .size(px(13.))
                 .rounded(px(round))
                 .border(px(1.5))
-                .border_color(theme.text);
+                .border_color(color);
             let button = small_button(id, outline, hint, "", chosen, cx)
                 .on_click(set(Look { form, ..look }));
             row.add(button, side);

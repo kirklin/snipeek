@@ -1,5 +1,5 @@
-//! The colors of Snipeek: grays, blue around what is captured, and one accent, which only
-//! measurements use.
+//! The colors of Snipeek: grays, blue around what is captured and on what is chosen, and one accent,
+//! which only measurements use.
 
 use gpui::{App, Global, Hsla, Rgba, WindowAppearance, rgb, rgba};
 use snipeek_store::ThemeChoice;
@@ -21,9 +21,12 @@ pub struct Theme {
     pub raised: Hsla,
     /// A switch that is off.
     pub off: Hsla,
-    /// What is chosen, and the text on it.
+    /// What is done most, and the text on it.
     pub strong: Hsla,
     pub on_strong: Hsla,
+    /// The icon of the tool that is in use and the like, on `track`. It is the blue of the frame
+    /// around a capture, as much darker or lighter as it takes to be clear on that.
+    pub chosen: Hsla,
     pub danger: Hsla,
     pub accent: Hsla,
     pub on_accent: Hsla,
@@ -64,6 +67,7 @@ impl Theme {
             off: color(0xd4d4d4),
             strong: color(0x1a1a1a),
             on_strong: color(0xfafafa),
+            chosen: color(0x2563eb),
             danger: color(0xc8322b),
             accent: ACCENT.into(),
             on_accent: color(0xffffff),
@@ -85,6 +89,7 @@ impl Theme {
             off: color(0x474747),
             strong: color(0xededed),
             on_strong: color(0x1a1a1a),
+            chosen: color(0x74a9ff),
             danger: color(0xf0675e),
             accent: ACCENT.into(),
             on_accent: color(0xffffff),
