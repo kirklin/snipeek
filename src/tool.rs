@@ -165,6 +165,12 @@ impl Tool {
         )
     }
 
+    /// Whether it writes and scribbles. Strokes cross each other then, so one that begins on another
+    /// is a new one and does not take hold of that.
+    pub fn is_freehand(self) -> bool {
+        matches!(self, Self::Pen | Self::Highlighter)
+    }
+
     /// The least and the most of its size, in points, and what it starts with.
     pub fn sizes(self) -> Option<(f32, f32, f32)> {
         match self {

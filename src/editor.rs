@@ -183,7 +183,18 @@ impl Editor {
     }
 
     pub fn has_chosen(&self) -> bool {
-        !self.chosen.is_empty() && self.typing.is_none()
+        !self.chosen.is_empty() && self.typing.is_none() && !self.is_passing()
+    }
+
+    /// Whether a mark is being drawn that is let go of right after, so it never looks chosen.
+    fn is_passing(&self) -> bool {
+        matches!(self.drag, Some(Drag::Draw { .. })) && !self.tool.is_some_and(Tool::keeps_chosen)
+    }
+
+    /// The mark that a click at a point takes hold of.
+    fn mark_at(&self, at: At, reach: f32, keys: Modifiers) -> Option<u64> {
+        let draws = self.tool.is_some_and(Tool::is_freehand) && !keys.alt;
+        (!draws).then(|| self.document.hit(at, reach)).flatten()
     }
 
     pub fn remove_chosen<H: EditorHost>(&mut self, cx: &mut Context<H>) {
@@ -516,7 +527,7 @@ impl Editor {
             self.drag = Some(Drag::Handle { start, handle, off });
             return true;
         }
-        if let Some(id) = self.document.hit(at, reach) {
+        if let Some(id) = self.mark_at(at, reach, keys) {
             self.take_hold(id, at, clicks, keys, window, cx);
             return true;
         }
@@ -1142,7 +1153,11 @@ impl Editor {
                     .collect(),
             });
         }
-        let chosen = || self.chosen.iter().filter_map(|id| self.document.get(*id));
+        let passing = self.is_passing();
+        let chosen = || {
+            let shown = self.chosen.iter().filter(|_| !passing);
+            shown.filter_map(|id| self.document.get(*id))
+        };
         let is_line =
             |item: &Annotation| matches!(item.shape, Shape::Line { .. } | Shape::Arrow { .. });
         // A line is told by its handles, but several marks at once have none.
@@ -1484,6 +1499,40 @@ fn straight(from: At, to: At) -> At {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strokes_cross_without_taking_hold_of_each_other() {
+        let base = Bitmap::new(100, 100, 1., vec![255; 100 * 100 * 4]).unwrap();
+        let mut editor = Editor::new(base, Vec::new(), &Settings::default());
+        let points = vec![At::new(10., 50.), At::new(90., 50.)];
+        let id = editor.document.add(Shape::Pen { points }, Style::default());
+        let (on, plain) = (At::new(50., 50.), Modifiers::default());
+        for (tool, found) in [
+            (Tool::Pen, None),
+            (Tool::Highlighter, None),
+            (Tool::Select, Some(id)),
+            (Tool::Rectangle, Some(id)),
+        ] {
+            editor.tool = Some(tool);
+            assert_eq!(editor.mark_at(on, 5., plain), found, "{tool:?}");
+            // A copy is dragged off with any tool.
+            assert_eq!(editor.mark_at(on, 5., Modifiers::alt()), Some(id));
+        }
+    }
+
+    #[test]
+    fn a_stroke_never_looks_chosen_while_it_is_drawn() {
+        let base = Bitmap::new(100, 100, 1., vec![255; 100 * 100 * 4]).unwrap();
+        let mut editor = Editor::new(base, Vec::new(), &Settings::default());
+        editor.chosen = vec![1];
+        for (tool, chosen) in [(Tool::Pen, false), (Tool::Rectangle, true)] {
+            editor.tool = Some(tool);
+            editor.drag = Some(Drag::Draw {
+                from: At::default(),
+            });
+            assert_eq!(editor.has_chosen(), chosen, "{tool:?}");
+        }
+    }
 
     #[test]
     fn shift_keeps_lines_straight_and_boxes_square() {
