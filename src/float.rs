@@ -103,13 +103,40 @@ pub fn bar_beside(area: &Rect, width: f32, roomy: bool) -> (Rect, bool) {
         .clamp(free.x + 8., (free.right() - width - 8.).max(free.x + 8.));
     let bar = layout::bar(area, free.y, free.bottom() - layout::GAP, first, second);
     let height = layout::GAP + first + second + MARGIN;
-    let y = if bar.second_above {
-        bar.y - second - MARGIN
-    } else {
-        bar.y - layout::GAP
-    };
+    let y = row_top(&bar, second);
     let frame = Rect::new(x - MARGIN, y, width + MARGIN * 2., height);
     (frame, bar.second_above)
+}
+
+/// The same for a toolbar that was dragged with its corner to `at`, which is `width` wide in a window
+/// with room for `widest`. Returns also how far from the left of the window it is.
+pub fn bar_dragged(
+    area: &Rect,
+    at: Point,
+    (width, widest): (f32, f32),
+    roomy: bool,
+) -> (Rect, f32, bool) {
+    let (first, second) = (bar_height(roomy), second_row(roomy));
+    let free = free_space(Point::new(at.x + width / 2., at.y + first / 2.));
+    let (x, bar) = layout::dragged(at, (width, first), second, area, &free);
+    let left = (x - MARGIN)
+        .min(free.right() - 8. - widest - MARGIN)
+        .max(free.x + 8. - MARGIN);
+    let frame = Rect::new(
+        left,
+        row_top(&bar, second),
+        widest + MARGIN * 2.,
+        layout::GAP + first + second + MARGIN,
+    );
+    (frame, x - left, bar.second_above)
+}
+
+/// The upper edge of a window with a toolbar and room for its second row.
+fn row_top(bar: &layout::Bar, second: f32) -> f32 {
+    match bar.second_above {
+        true => bar.y - second - MARGIN,
+        false => bar.y - layout::GAP,
+    }
 }
 
 /// A line around a part of the screen that lets the mouse through.

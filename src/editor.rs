@@ -20,6 +20,7 @@ use snipeek_store::Settings;
 use crate::app::Snipeek;
 use crate::fonts::{self, Fonts, FontsEvent};
 use crate::palette::{KEPT, Palette, PaletteEvent};
+use crate::scrub::Moment;
 use crate::surface::{Surface, place, place_whole};
 use crate::text_input::{TextEvent, TextInput};
 use crate::tool::{COLORS, Tool, look_of, put_on, shade_of};
@@ -38,6 +39,14 @@ pub trait EditorHost: Render + Sized + 'static {
     fn editor(&mut self) -> &mut Editor;
     /// What gets the keyboard back when a text is finished.
     fn focus(&self) -> FocusHandle;
+    /// Moves the toolbar along with the mouse or the finger that is at a point of its window.
+    fn drag_bar(
+        &mut self,
+        at: Point<Pixels>,
+        moment: Moment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    );
 }
 
 enum Drag {

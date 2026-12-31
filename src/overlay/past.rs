@@ -504,13 +504,7 @@ impl Overlay {
         let place = self.bar_place(roomy);
         let second = ui::second_row(roomy);
         let above = if place.second_above { second } else { 0. };
-        let (right, width) = (self.area().right(), bar_width(roomy));
-        let rows = Rect::new(
-            (right - width).max(0.),
-            place.y - above,
-            width,
-            height + second,
-        );
+        let rows = Rect::new(place.left, place.y - above, place.width, height + second);
         let area = self.area();
         let size = Rect::new(area.x, area.y - LABEL, SIZE, LABEL);
         // The handles reach over the edges.

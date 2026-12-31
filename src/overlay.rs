@@ -31,6 +31,7 @@ use crate::editor::{Editor, EditorHost};
 use crate::lang::{is_chinese, tr};
 use crate::motion::{self, Glide};
 use crate::output::{self, Product};
+use crate::scrub::Moment;
 use crate::surface::{Surface, locate, place};
 use crate::text_input::{TextEvent, TextInput};
 use crate::theme::{self, RADIUS, Theme};
@@ -107,6 +108,15 @@ enum Drag {
     Read,
 }
 
+/// Where the toolbar goes, in points from the top left of the display.
+#[derive(Clone, Copy)]
+struct BarPlace {
+    left: f32,
+    y: f32,
+    width: f32,
+    second_above: bool,
+}
+
 /// The fields in which the size of the selection is typed.
 struct Sizing {
     width: Entity<TextInput>,
@@ -171,6 +181,9 @@ pub struct Overlay {
     sizing: Option<Sizing>,
     /// Whether the menu with the rest of what can be done is open.
     menu: bool,
+    /// Where the toolbar was dragged to, and where in it the mouse has hold of it.
+    bar_at: Option<At>,
+    bar_grab: Option<At>,
     kept: Vec<Kept>,
     measured_from: Option<At>,
     first_color: Option<Rgb>,
@@ -200,6 +213,33 @@ impl EditorHost for Overlay {
 
     fn focus(&self) -> FocusHandle {
         self.focus.clone()
+    }
+
+    fn drag_bar(
+        &mut self,
+        at: Point<Pixels>,
+        moment: Moment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = At::new(at.x.as_f32(), at.y.as_f32());
+        let place = self.bar_place(touch::is_roomy(window));
+        match moment {
+            // Puts it back where it was.
+            Moment::Down { clicks: 2 } => (self.bar_at, self.bar_grab) = (None, None),
+            Moment::Down { .. } => {
+                self.bar_grab = Some(At::new(at.x - place.left, at.y - place.y));
+            }
+            Moment::Move => {
+                let Some(grab) = self.bar_grab else { return };
+                self.bar_at = Some(At::new(at.x - grab.x, at.y - grab.y));
+            }
+            Moment::Up => {
+                self.bar_grab = None;
+                self.bar_at = self.bar_at.map(|_| At::new(place.left, place.y));
+            }
+        }
+        cx.notify();
     }
 }
 
@@ -301,6 +341,8 @@ impl Overlay {
             even: false,
             sizing: None,
             menu: false,
+            bar_at: None,
+            bar_grab: None,
             kept: Vec::new(),
             measured_from: None,
             first_color: None,
@@ -463,6 +505,7 @@ impl Overlay {
         );
         self.selection = Rect::from_corners(from, to).intersect(&self.whole());
         self.phase = Phase::Selected;
+        self.bar_at = None;
         self.make_roomy(self.stroke.is_down(), window);
         cx.notify();
         match self.mode {
@@ -1329,7 +1372,6 @@ impl Overlay {
     /// The toolbar, its second row and the panel that is open, each on its place.
     fn bars(&self, roomy: bool, cx: &mut Context<Self>) -> [Option<Div>; 3] {
         let host = cx.entity();
-        let area = self.area();
         let button = |id: &'static str, icon, hint: &'static str, keys: &'static str| {
             IconButton::new(id, icon, hint).keys(keys)
         };
@@ -1355,9 +1397,11 @@ impl Overlay {
                 .flex()
                 .items_center()
                 .gap(px(2.))
+                .child(toolbar::grip(&host, cx))
                 .child(
                     div()
-                        .px(px(8.))
+                        .pl(px(4.))
+                        .pr(px(8.))
                         .text_color(Theme::get(cx).muted)
                         .child(label),
                 )
@@ -1425,21 +1469,14 @@ impl Overlay {
                 .child(self.copy_button(false, roomy, cx))
         };
         let place = self.bar_place(roomy);
-        let width = match &self.reading {
-            Some(reading) if reading.slow => 480.,
-            Some(_) => 330.,
-            None => bar_width(roomy),
-        };
-        let right =
-            (self.frame.width - area.right()).clamp(8., (self.frame.width - width - 8.).max(8.));
         let panel = match self.menu {
             true => Some(self.menu_height(roomy)),
             false => toolbar::panel_height(&self.editor, roomy, cx),
         };
         let mut stand = Stand {
-            left: self.frame.width - right - width,
+            left: place.left,
             top: place.y,
-            width,
+            width: place.width,
             room: (self.frame.width, self.frame.height),
             second_above: place.second_above,
             panel_above: false,
@@ -1450,7 +1487,11 @@ impl Overlay {
         let bar = ui::panel(cx).p(px(3.)).child(bar);
         if self.reading.is_some() {
             // How wide it is depends on what was read.
-            let bar = bar.absolute().top(px(place.y)).right(px(right));
+            let bar = bar.absolute().top(px(place.y));
+            let bar = match self.bar_at {
+                Some(_) => bar.left(px(place.left)),
+                None => bar.right(px(self.frame.width - place.left - place.width)),
+            };
             return [Some(bar), None, None];
         }
         let bar = stand.bar(bar);
@@ -1690,21 +1731,39 @@ impl Overlay {
         Rect::new(area.x, area.y - label, area.width, area.height + label)
     }
 
-    fn bar_place(&self, roomy: bool) -> layout::Bar {
+    fn bar_place(&self, roomy: bool) -> BarPlace {
         // Text that was read has no second row.
         let second = if self.reading.is_some() {
             0.
         } else {
             ui::second_row(roomy)
         };
-        let bottom = self.frame.height - layout::GAP;
-        layout::bar(
-            &self.labelled_area(),
-            self.top,
-            bottom,
-            ui::bar_height(roomy),
-            second,
-        )
+        // How wide it is while text is read depends on what is found.
+        let width = match &self.reading {
+            Some(reading) if reading.slow => 480.,
+            Some(_) => 346.,
+            None => bar_width(roomy),
+        };
+        let (room, height) = (self.frame.width, ui::bar_height(roomy));
+        let area = self.labelled_area();
+        let (left, bar) = match self.bar_at {
+            Some(at) => {
+                let free = Rect::new(0., self.top, room, self.frame.height - self.top);
+                layout::dragged(at, (width, height), second, &area, &free)
+            }
+            None => {
+                let right = (room - area.right()).clamp(8., (room - width - 8.).max(8.));
+                let bottom = self.frame.height - layout::GAP;
+                let bar = layout::bar(&area, self.top, bottom, height, second);
+                (room - right - width, bar)
+            }
+        };
+        BarPlace {
+            left,
+            y: bar.y,
+            width,
+            second_above: bar.second_above,
+        }
     }
 
     fn translation(&self, roomy: bool, cx: &mut Context<Self>) -> Option<Div> {
@@ -1800,11 +1859,7 @@ impl Overlay {
 }
 
 fn bar_width(roomy: bool) -> f32 {
-    let (buttons, dividers) = (
-        toolbar::BUTTONS.0 + ACTIONS.0,
-        toolbar::BUTTONS.1 + ACTIONS.1,
-    );
-    ui::bar_width(buttons, dividers, roomy) + copy_width(roomy) + 4.
+    toolbar::width(ACTIONS.0, ACTIONS.1, roomy) + copy_width(roomy) + 4.
 }
 
 const fn copy_width(roomy: bool) -> f32 {

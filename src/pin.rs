@@ -24,6 +24,7 @@ use crate::float::{self, floating};
 use crate::lang::tr;
 use crate::output::{self, Product};
 use crate::palette::Palette;
+use crate::scrub::Moment;
 use crate::surface::{Surface, locate, place};
 use crate::theme::Theme;
 use crate::tool::Tool;
@@ -52,6 +53,10 @@ pub struct Pin {
     /// Where in the picture the mouse took hold of it.
     grab: Option<At>,
     tools: Option<WindowHandle<Tools>>,
+    /// Where the toolbar was dragged to, from the corner of the picture, and where in the toolbar
+    /// the mouse has hold of it.
+    bar_at: Option<At>,
+    bar_grab: Option<At>,
     compare: Option<Compare>,
     /// Counts the pictures this pin has had, as turning it makes a new one.
     version: u32,
@@ -100,6 +105,36 @@ impl EditorHost for Pin {
 
     fn focus(&self) -> FocusHandle {
         self.focus.clone()
+    }
+
+    fn drag_bar(
+        &mut self,
+        _: Point<Pixels>,
+        moment: Moment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The window of the toolbar moves along, so only the screen holds still.
+        let mouse = touch::pointer();
+        match moment {
+            Moment::Down { clicks } => {
+                if clicks == 2 {
+                    self.bar_at = None;
+                }
+                let roomy = touch::is_roomy(window);
+                let panel = toolbar::panel_height(&self.editor, roomy, cx);
+                let (frame, stand) = tools_place(&self.frame, self.bar_at, roomy, panel);
+                let (x, y) = (frame.x + stand.left, frame.y + stand.top);
+                self.bar_grab = (clicks != 2).then(|| At::new(mouse.x - x, mouse.y - y));
+            }
+            Moment::Move => {
+                let Some(grab) = self.bar_grab else { return };
+                let (x, y) = (mouse.x - grab.x, mouse.y - grab.y);
+                self.bar_at = Some(At::new(x - self.frame.x, y - self.frame.y));
+            }
+            Moment::Up => self.bar_grab = None,
+        }
+        self.place_tools(cx);
     }
 }
 
@@ -163,6 +198,8 @@ fn open(image: Bitmap, marks: Vec<Annotation>, frame: Rect, zoom: f32, fades: bo
             click_through: false,
             grab: None,
             tools: None,
+            bar_at: None,
+            bar_grab: None,
             compare: None,
             version: 0,
             stroke: Stroke::default(),
@@ -360,7 +397,6 @@ impl Pin {
 
     fn place_tools(&self, cx: &mut Context<Self>) {
         if let Some(tools) = self.tools {
-            let pin = self.frame;
             // The rows may have to change places.
             cx.notify();
             // The toolbar may be in the middle of telling this pin about a click.
@@ -368,8 +404,9 @@ impl Pin {
             cx.defer(move |cx| {
                 let _ = tools.update(cx, |tools, window, cx| {
                     let roomy = touch::is_roomy(window);
-                    let panel = toolbar::panel_height(&this.read(cx).editor, roomy, cx);
-                    let (frame, _) = tools_place(&pin, roomy, panel);
+                    let pin = this.read(cx);
+                    let panel = toolbar::panel_height(&pin.editor, roomy, cx);
+                    let (frame, _) = tools_place(&pin.frame, pin.bar_at, roomy, panel);
                     tools.panel = panel;
                     float::place(window, frame, cx);
                 });
@@ -727,7 +764,10 @@ impl Pin {
             return;
         }
         let roomy = window.last_input_was_touch();
-        let (pin, (frame, _)) = (cx.entity(), tools_place(&self.frame, roomy, None));
+        let (pin, (frame, _)) = (
+            cx.entity(),
+            tools_place(&self.frame, self.bar_at, roomy, None),
+        );
         cx.defer(move |cx| {
             let view = pin.clone();
             let opened = floating(frame, false, cx, |window, cx| {
@@ -883,10 +923,19 @@ impl Canvas for Pin {
 
 /// Where the window with the toolbar goes, and where in it the rows and the panel are. The frame
 /// has room for the panel when that has a height.
-fn tools_place(pin: &Rect, roomy: bool, panel: Option<f32>) -> (Rect, Stand) {
-    let width = ui::bar_width(toolbar::BUTTONS.0, toolbar::BUTTONS.1, roomy);
+fn tools_place(pin: &Rect, bar_at: Option<At>, roomy: bool, panel: Option<f32>) -> (Rect, Stand) {
+    let width = toolbar::width(0, 0, roomy);
     let widest = width.max(toolbar::looks_width(roomy)).max(Palette::width());
-    let (mut frame, second_above) = float::bar_beside(pin, widest, roomy);
+    let (mut frame, left, second_above) = match bar_at {
+        Some(at) => {
+            let at = At::new(pin.x + at.x, pin.y + at.y);
+            float::bar_dragged(pin, at, (width, widest), roomy)
+        }
+        None => {
+            let (frame, second_above) = float::bar_beside(pin, widest, roomy);
+            (frame, float::MARGIN, second_above)
+        }
+    };
     let first = ui::bar_height(roomy);
     let mut top = match second_above {
         true => frame.height - layout::GAP - first,
@@ -913,7 +962,7 @@ fn tools_place(pin: &Rect, roomy: bool, panel: Option<f32>) -> (Rect, Stand) {
         }
     }
     let stand = Stand {
-        left: float::MARGIN,
+        left,
         top,
         width,
         room: (frame.width, frame.height),
@@ -927,10 +976,11 @@ impl Tools {
     /// Makes room for a panel when it opens and gives it back afterwards.
     fn follow(&mut self, pin: gpui::Entity<Pin>, window: &mut Window, cx: &mut Context<Self>) {
         let roomy = touch::is_roomy(window);
-        let panel = toolbar::panel_height(&pin.read(cx).editor, roomy, cx);
+        let pin = pin.read(cx);
+        let panel = toolbar::panel_height(&pin.editor, roomy, cx);
         if panel != self.panel {
             self.panel = panel;
-            let (frame, _) = tools_place(&pin.read(cx).frame, roomy, panel);
+            let (frame, _) = tools_place(&pin.frame, pin.bar_at, roomy, panel);
             cx.defer_in(window, move |_, window, cx| float::place(window, frame, cx));
         }
         cx.notify();
@@ -941,8 +991,9 @@ impl Render for Tools {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         touch::begin(window);
         let roomy = touch::is_roomy(window);
-        let (_, stand) = tools_place(&self.pin.read(cx).frame, roomy, self.panel);
-        let editor = &self.pin.read(cx).editor;
+        let pin = self.pin.read(cx);
+        let (_, stand) = tools_place(&pin.frame, pin.bar_at, roomy, self.panel);
+        let editor = &pin.editor;
         let tools = toolbar::tools(editor, &self.pin, cx);
         let (looks, open) = toolbar::around(editor, &self.pin, &stand, roomy, cx);
         let rise = |above: bool| if above { 6. } else { -6. };

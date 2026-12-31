@@ -10,7 +10,7 @@ use crate::editor::{self, Editor, EditorHost};
 use crate::fonts::{self, Fonts};
 use crate::lang::tr;
 use crate::palette::Palette;
-use crate::scrub::scrub;
+use crate::scrub::{hold, scrub};
 use crate::theme::{RADIUS, Theme};
 use crate::tool::{COLORS, GROUPS, Tool};
 use crate::touch;
@@ -78,7 +78,50 @@ fn size_name(tool: Tool) -> &'static str {
     }
 }
 
-/// The row of tools, followed by undo and redo.
+/// How wide the grip is by which the toolbar is dragged.
+const fn grip_width(roomy: bool) -> f32 {
+    if roomy { 26. } else { 14. }
+}
+
+/// How wide a toolbar is that has some buttons and dividers more than every other.
+pub fn width(buttons: usize, dividers: usize, roomy: bool) -> f32 {
+    let (all, between) = (BUTTONS.0 + buttons, BUTTONS.1 + dividers);
+    ui::bar_width(all, between, roomy) + grip_width(roomy) + 2.
+}
+
+/// What a toolbar is dragged by. It comes first in it.
+pub fn grip<H: EditorHost>(host: &Entity<H>, cx: &App) -> impl IntoElement {
+    let theme = Theme::get(cx);
+    let roomy = touch::now_roomy();
+    let host = host.clone();
+    let held = hold("bar-grip", move |at, moment, _, window, cx| {
+        host.update(cx, |host, cx| host.drag_bar(at, moment, window, cx));
+    });
+    div()
+        .id("grip")
+        .relative()
+        .w(px(grip_width(roomy)))
+        .h(px(side(roomy)))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .text_color(theme.faint)
+        .hover(|style| style.text_color(theme.text))
+        .cursor_grab()
+        .child(icon(IconName::GripVertical, if roomy { 18. } else { 14. }))
+        // It reaches to the edges of the toolbar, as it is easier to hit.
+        .child(
+            held.absolute()
+                .left(px(-3.))
+                .top(px(-3.))
+                .w(px(grip_width(roomy) + 4.))
+                .h(px(side(roomy) + 6.)),
+        )
+        .tooltip(|_, cx| hint_view(tr("拖动工具栏", "Move toolbar").into(), "".into(), cx))
+}
+
+/// The grip and the row of tools, followed by undo and redo.
 pub fn tools<H: EditorHost>(editor: &Editor, host: &Entity<H>, cx: &App) -> Div {
     let current = editor.tool();
     let (can_undo, can_redo) = (editor.document.can_undo(), editor.document.can_redo());
@@ -118,6 +161,7 @@ pub fn tools<H: EditorHost>(editor: &Editor, host: &Entity<H>, cx: &App) -> Div 
         .flex()
         .items_center()
         .gap(px(2.))
+        .child(grip(host, cx))
         .children(GROUPS.into_iter().enumerate().map(button))
         .child(divider(cx))
         .child(step(
@@ -162,7 +206,7 @@ fn corner(color: Hsla) -> impl IntoElement {
 /// How far from the left of the toolbar the middle of a button is.
 pub fn middle_of(index: usize, dividers: usize, roomy: bool) -> f32 {
     let (index, dividers) = (index as f32, dividers as f32);
-    4. + index * (side(roomy) + 2.) + dividers * 11. + side(roomy) / 2.
+    4. + grip_width(roomy) + 2. + index * (side(roomy) + 2.) + dividers * 11. + side(roomy) / 2.
 }
 
 /// The second row, with what can be set for the tool or the chosen mark.

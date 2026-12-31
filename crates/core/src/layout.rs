@@ -1,6 +1,6 @@
 //! Where controls go beside a selection so that they stay on the display.
 
-use crate::Rect;
+use crate::{Point, Rect};
 
 /// The room between a selection and its controls, and between controls and the edge.
 pub const GAP: f32 = 8.;
@@ -31,6 +31,26 @@ pub fn bar(area: &Rect, top: f32, bottom: f32, height: f32, second: f32) -> Bar 
     } else {
         place((area.bottom().min(bottom) - GAP - height).max(top), true)
     }
+}
+
+/// Where a bar goes that was dragged with its corner to `at`: there, or as near to it as `free`
+/// allows. The second row goes under it unless that would leave the display or cover `area`, and
+/// over it is better.
+pub fn dragged(
+    at: Point,
+    (width, height): (f32, f32),
+    second: f32,
+    area: &Rect,
+    free: &Rect,
+) -> (f32, Bar) {
+    let within = |at: f32, from: f32, to: f32| at.min(to).max(from);
+    let x = within(at.x, free.x + GAP, free.right() - width - GAP);
+    let y = within(at.y, free.y + GAP, free.bottom() - height - GAP);
+    let (under, over) = (y + height + second, y - second);
+    let is_clear = |y: f32| Rect::new(x, y, width, second).intersect(area).is_empty();
+    let second_above = over >= free.y
+        && (under > free.bottom() || (!is_clear(y + height) && is_clear(y - second)));
+    (x, Bar { y, second_above })
 }
 
 /// A place for a panel whose height depends on what is in it.
@@ -133,6 +153,21 @@ mod tests {
                 second_above: true
             }
         );
+    }
+
+    #[test]
+    fn a_dragged_bar_stays_on_the_display_and_its_second_row_off_the_selection() {
+        let free = Rect::new(0., 30., 1000., 770.);
+        let area = Rect::new(200., 300., 400., 200.);
+        let place = |x, y| dragged(Point::new(x, y), (500., 36.), 40., &area, &free);
+        let bar = |y, second_above| Bar { y, second_above };
+        assert_eq!(place(100., 600.), (100., bar(600., false)));
+        // Right over the selection.
+        assert_eq!(place(100., 260.), (100., bar(260., true)));
+        // In the middle of it there is no better side.
+        assert_eq!(place(100., 380.), (100., bar(380., false)));
+        assert_eq!(place(-90., -90.), (8., bar(38., false)));
+        assert_eq!(place(900., 900.), (492., bar(756., true)));
     }
 
     #[test]
