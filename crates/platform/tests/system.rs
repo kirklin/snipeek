@@ -69,6 +69,30 @@ fn private_parts_next_to_chinese_are_found() {
 }
 
 #[test]
+fn codes_are_found_and_read_in_place() {
+    let picture = Bitmap::decode(include_bytes!("codes.png"), 2.).unwrap();
+    let codes = snipeek_platform::codes::find(&picture).unwrap();
+    let texts: Vec<_> = codes.iter().map(|code| code.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        ["https://example.com/snipeek?from=code", "你好，Snipeek"]
+    );
+    // The first one is drawn from 30, 33 on and 217 wide.
+    let place = codes[0].rect;
+    let off = [
+        place.x - 30.,
+        place.y - 33.,
+        place.right() - 247.,
+        place.bottom() - 250.,
+    ];
+    assert!(off.iter().all(|off| off.abs() < 12.), "{place:?}");
+    // Plain paper has none.
+    snipeek_platform::codes::prepare().unwrap();
+    let half = picture.crop(Rect::new(0., 0., 120., 280.)).unwrap();
+    assert_eq!(snipeek_platform::codes::find(&half).unwrap(), []);
+}
+
+#[test]
 fn small_text_on_a_full_screen_is_read_right() {
     let base = Bitmap::new(3472, 2266, 2., vec![255; 3472 * 2266 * 4]).unwrap();
     let style = Style {

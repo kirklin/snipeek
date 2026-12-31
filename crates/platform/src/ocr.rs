@@ -209,7 +209,7 @@ fn read(image: &Bitmap) -> Result<Vec<TextLine>> {
 }
 
 /// Vision measures in shares of the image, from its bottom left corner.
-fn in_pixels(area: CGRect, image: &Bitmap) -> Rect {
+pub(crate) fn in_pixels(area: CGRect, image: &Bitmap) -> Rect {
     let (width, height) = (image.width as f32, image.height as f32);
     Rect::new(
         area.origin.x as f32 * width,

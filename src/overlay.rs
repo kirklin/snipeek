@@ -1,5 +1,6 @@
 //! The frozen screen a capture is made from.
 
+mod codes;
 mod past;
 
 use std::time::{Duration, Instant};
@@ -41,6 +42,7 @@ use crate::touch::{self, Canvas, Stroke};
 use crate::ui::{self, IconButton, IconName, divider};
 use crate::{float, long, loupe, notice, pin, recorder, toolbar};
 
+use codes::Codes;
 use past::Past;
 pub use past::{edit, edit_on};
 
@@ -65,7 +67,7 @@ const TOLERANCE: u8 = 12;
 const LOUPE: (i32, i32) = (19, 13);
 const LOUPE_CELL: f32 = 8.;
 /// The buttons after the tools and the dividers before and between them.
-const ACTIONS: (usize, usize) = (5, 2);
+const ACTIONS: (usize, usize) = (6, 2);
 const MENU: f32 = 220.;
 /// How wide and how high the fields are in which a size is typed.
 const SIZING: (f32, f32) = (252., 76.);
@@ -106,6 +108,15 @@ enum Drag {
         start: Rect,
     },
     Read,
+}
+
+/// What opens from a button of the toolbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Menu {
+    /// The rest of what can be done.
+    More,
+    /// What the QR codes in the selection say.
+    Codes,
 }
 
 /// Where the toolbar goes, in points from the top left of the display.
@@ -179,11 +190,11 @@ pub struct Overlay {
     /// Whether the keyboard asks for equal sides at the moment.
     even: bool,
     sizing: Option<Sizing>,
-    /// Whether the menu with the rest of what can be done is open.
-    menu: bool,
+    menu: Option<Menu>,
     /// Where the toolbar was dragged to, and where in it the mouse has hold of it.
     bar_at: Option<At>,
     bar_grab: Option<At>,
+    codes: Codes,
     kept: Vec<Kept>,
     measured_from: Option<At>,
     first_color: Option<Rgb>,
@@ -340,9 +351,10 @@ impl Overlay {
             ratio: None,
             even: false,
             sizing: None,
-            menu: false,
+            menu: None,
             bar_at: None,
             bar_grab: None,
+            codes: Codes::default(),
             kept: Vec::new(),
             measured_from: None,
             first_color: None,
@@ -580,7 +592,7 @@ impl Overlay {
 
     fn open_sizing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.close_panels(cx);
-        self.menu = false;
+        self.menu = None;
         let mut field =
             |is_width: bool| {
                 let input = cx.new(|cx| TextInput::new("", cx));
@@ -668,7 +680,7 @@ impl Overlay {
         }
         self.close_sizing(window, cx);
         // A click beside the menu only closes it.
-        if std::mem::take(&mut self.menu) {
+        if self.menu.take().is_some() {
             cx.notify();
             return;
         }
@@ -845,7 +857,7 @@ impl Overlay {
             self.editor.release(window, cx);
             let base = self.editor.base.clone();
             self.editor = Editor::new(base, Vec::new(), &Snipeek::get(cx).settings);
-            (self.menu, self.sizing) = (false, None);
+            (self.menu, self.sizing) = (None, None);
             self.phase = Phase::Picking;
             self.look_for_targets(cx);
         } else if self.has_measured() {
@@ -867,12 +879,12 @@ impl Overlay {
         let key = &event.keystroke;
         let (name, keys) = (key.key.as_str(), key.modifiers);
         if self.phase == Phase::Selected {
-            if name == "escape" && std::mem::take(&mut self.menu) {
+            if name == "escape" && self.menu.take().is_some() {
                 cx.notify();
                 return;
             }
             if self.reading.is_none() && self.editor.key_down(key, window, cx) {
-                self.menu = false;
+                self.menu = None;
                 return;
             }
             match name {
@@ -1432,6 +1444,18 @@ impl Overlay {
                 )
                 .child(self.copy_button(empty || reading.lines.is_none(), roomy, cx))
         } else {
+            let open = |menu: Menu| {
+                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.close_sizing(window, cx);
+                    this.editor.close_panels(cx);
+                    this.menu = (this.menu != Some(menu)).then_some(menu);
+                    cx.notify();
+                })
+            };
+            let code_hint = match self.codes.found.is_empty() {
+                true => tr("没有找到二维码", "No QR code found"),
+                false => tr("识别二维码", "Read QR code"),
+            };
             toolbar::tools(&self.editor, &host, cx)
                 .child(divider(cx))
                 .child(
@@ -1444,14 +1468,15 @@ impl Overlay {
                     .on_click(cx.listener(|this, _, _, cx| this.read(cx))),
                 )
                 .child(
+                    button("codes", IconName::QrCode, code_hint, "")
+                        .disabled(self.codes.found.is_empty())
+                        .chosen(self.menu == Some(Menu::Codes))
+                        .on_click(open(Menu::Codes)),
+                )
+                .child(
                     button("more", IconName::Ellipsis, tr("更多", "More"), "")
-                        .chosen(self.menu)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.close_sizing(window, cx);
-                            this.editor.close_panels(cx);
-                            this.menu = !this.menu;
-                            cx.notify();
-                        })),
+                        .chosen(self.menu == Some(Menu::More))
+                        .on_click(open(Menu::More)),
                 )
                 .child(divider(cx))
                 .child(
@@ -1470,8 +1495,9 @@ impl Overlay {
         };
         let place = self.bar_place(roomy);
         let panel = match self.menu {
-            true => Some(self.menu_height(roomy)),
-            false => toolbar::panel_height(&self.editor, roomy, cx),
+            Some(Menu::More) => Some(self.menu_height(roomy)),
+            Some(Menu::Codes) => Some(self.codes_height(roomy)),
+            None => toolbar::panel_height(&self.editor, roomy, cx),
         };
         let mut stand = Stand {
             left: place.left,
@@ -1496,12 +1522,18 @@ impl Overlay {
         }
         let bar = stand.bar(bar);
         let (looks, panel) = toolbar::around(&self.editor, &host, &stand, roomy, cx);
-        let menu = self.menu.then(|| {
-            let index = toolbar::BUTTONS.0 + 1;
+        let menu = self.menu.map(|menu| {
+            let (index, width) = match menu {
+                Menu::Codes => (1, Self::CODES_WIDTH),
+                Menu::More => (2, MENU),
+            };
+            let index = toolbar::BUTTONS.0 + index;
             let middle = stand.left + toolbar::middle_of(index, toolbar::BUTTONS.1 + 1, roomy);
-            stand
-                .panel(middle, MENU, looks.is_some(), roomy)
-                .child(self.menu(cx))
+            let place = stand.panel(middle, width, looks.is_some(), roomy);
+            match menu {
+                Menu::Codes => place.child(self.codes_panel(roomy, cx)),
+                Menu::More => place.child(self.menu(cx)),
+            }
         });
         [Some(bar), looks, menu.or(panel)]
     }
@@ -1528,7 +1560,7 @@ impl Overlay {
         type Act = fn(&mut Overlay, &mut Window, &mut Context<Overlay>);
         let row = |id, picture, label: SharedString, keys, chosen, act: Act| {
             let done = cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.menu = false;
+                this.menu = None;
                 act(this, window, cx);
                 cx.notify();
             });
@@ -1988,6 +2020,18 @@ fn paint_selection(area: Bounds<Pixels>, screen: Bounds<Pixels>, window: &mut Wi
     window.paint_quad(frame);
 }
 
+/// Shows which code it is that the panel tells about.
+fn paint_code(area: Bounds<Pixels>, window: &mut Window) {
+    window.paint_quad(quad(
+        area.dilate(px(6.)),
+        px(6.),
+        gpui::transparent_black(),
+        px(2.),
+        theme::FRAME,
+        BorderStyle::Solid,
+    ));
+}
+
 fn paint_grip(at: Point<Pixels>, window: &mut Window) {
     let side = px(FRAME.1);
     let grip = quad(
@@ -2055,6 +2099,10 @@ impl Render for Overlay {
             .flat_map(|reading| reading.lines.iter().flatten())
             .map(|line| line.rect)
             .collect();
+        let codes: Vec<Rect> = match self.menu {
+            Some(Menu::Codes) => self.codes.found.iter().map(|code| code.rect).collect(),
+            _ => Vec::new(),
+        };
         let show_handles = phase == Phase::Selected && self.reading.is_none();
         let measuring = self.mode == Mode::Measure && self.hovered;
         let hover_gap = measuring
@@ -2116,6 +2164,9 @@ impl Render for Overlay {
                 for part in chosen {
                     window.paint_quad(fill(place(&part, origin, zoom), rgba(0x2563eb55)));
                 }
+                for code in codes {
+                    paint_code(place(&code, origin, zoom), window);
+                }
                 if let Some(lit) = lit {
                     paint_selection(place(&lit, origin, zoom), screen, window);
                 }
@@ -2137,6 +2188,9 @@ impl Render for Overlay {
         );
         // Drawing and choosing text leave the controls in place, and pass under them.
         let is_changing = matches!(self.drag, Some(Drag::Move { .. } | Drag::Resize { .. }));
+        if !is_changing && phase == Phase::Selected && self.reading.is_none() {
+            self.look_for_codes(cx);
+        }
         let dragging = self.drag.is_some() || self.editor.is_dragging();
         let panels = !is_changing && phase == Phase::Selected;
         let place = self.bar_place(roomy);

@@ -705,7 +705,24 @@ fn words(x: f32, y: f32, size: f32, text: &str) -> (Shape, Style) {
     (shape, plain([38, 38, 42, 255], 0., false))
 }
 
+/// The screen, with two QR codes at the lower left.
 fn page() -> Result<Bitmap> {
+    let mut page = text_page()?;
+    let codes = Bitmap::decode(include_bytes!("../crates/platform/tests/codes.png"), 2.)?;
+    let mut pixels = page.pixels.to_vec();
+    for (row, line) in codes
+        .pixels
+        .chunks_exact(codes.width as usize * 4)
+        .enumerate()
+    {
+        let start = ((1000 + row) * page.width as usize + 120) * 4;
+        pixels[start..start + line.len()].copy_from_slice(line);
+    }
+    page.pixels = pixels.into();
+    Ok(page)
+}
+
+fn text_page() -> Result<Bitmap> {
     paint(
         FRAME.width,
         FRAME.height,

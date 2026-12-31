@@ -2,6 +2,7 @@
 #![cfg(target_os = "macos")]
 
 pub mod capture;
+pub mod codes;
 pub mod color;
 pub mod elements;
 pub mod front;

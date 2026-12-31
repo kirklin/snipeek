@@ -13,7 +13,7 @@ use snipeek_core::ocr::TextLine;
 use snipeek_core::{Bitmap, Rect};
 use snipeek_platform::hotkeys::{Conflict, Hotkeys};
 use snipeek_platform::tray::{Entry, Tray};
-use snipeek_platform::{capture, motion, ocr, windows};
+use snipeek_platform::{capture, codes, motion, ocr, windows};
 use snipeek_store::{Command, History, Settings};
 
 use crate::countdown::{self, Countdown};
@@ -166,6 +166,7 @@ fn catch_up(history: &Mutex<History>, keep_days: u32) {
             let oldest = chrono::Utc::now().timestamp() - i64::from(keep_days) * 86_400;
             history.lock().unwrap().delete_before(oldest)?;
         }
+        codes::prepare()?;
         ocr::prepare()?;
         read_left_out(history, ocr::recognize)
     };

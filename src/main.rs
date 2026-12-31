@@ -1,6 +1,9 @@
 fn main() {
     // Packaging does the slow part of the first recognition of text, so that nobody waits for it.
     if std::env::args().any(|argument| argument == "--prepare") {
+        if let Err(error) = snipeek_platform::codes::prepare() {
+            eprintln!("finding codes is not ready: {error:#}");
+        }
         match snipeek_platform::ocr::prepare() {
             Ok(times) => println!("text recognition is ready after {times:.1?}"),
             Err(error) => eprintln!("text recognition is not ready: {error:#}"),
