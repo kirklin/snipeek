@@ -98,6 +98,62 @@ pub fn room(area: &Rect, bar: (f32, f32), top: f32, bottom: f32) -> Room {
     }
 }
 
+/// Finds room for a panel to the right of `area` or to the left of it, off the bar and within
+/// `free`. Gives its left edge and width as well, or nothing when both sides are too narrow.
+pub fn beside(area: &Rect, bar: &Rect, free: &Rect) -> Option<(f32, f32, Room)> {
+    const WIDE: f32 = 420.;
+    const COMFORTABLE: f32 = 360.;
+    const NARROW: f32 = 280.;
+    const LEAST: f32 = 160.;
+    let (top, bottom) = (free.y + GAP, free.bottom() - GAP);
+    let side = |is_right: bool| {
+        let space = match is_right {
+            true => free.right() - GAP - area.right() - GAP,
+            false => area.x - GAP - free.x - GAP,
+        };
+        let width = space.min(WIDE);
+        let x = match is_right {
+            true => area.right() + GAP,
+            false => area.x - GAP - width,
+        };
+        // A bar that is wider than the selection reaches into one side, which leaves what is over
+        // the bar or under it.
+        let is_in_way = bar.x < x + width + GAP && bar.right() + GAP > x;
+        let parts = match is_in_way {
+            true => [(top, bar.y - GAP), (bar.bottom() + GAP, bottom)],
+            false => [(top, bottom), (bottom, bottom)],
+        };
+        let shared = |(from, to): &(f32, f32)| to.min(area.bottom()) - from.max(area.y);
+        let (from, to) = parts
+            .into_iter()
+            .filter(|(from, to)| to - from >= LEAST)
+            .max_by(|a, b| shared(a).total_cmp(&shared(b)))?;
+        // Level with the top of the selection, or with its foot when that is far down.
+        let (start, end) = (
+            area.y.clamp(from, to),
+            area.bottom().clamp(from + LEAST, to),
+        );
+        let room = match to - start >= LEAST.max((end - from).min(LEAST * 1.5)) {
+            true => Room {
+                y: start,
+                height: to - start,
+                upwards: false,
+            },
+            false => Room {
+                y: end,
+                height: end - from,
+                upwards: true,
+            },
+        };
+        (width >= NARROW).then_some((x, width, room))
+    };
+    let (right, left) = (side(true), side(false));
+    match (right, left) {
+        (Some(right), Some(left)) if right.1 < COMFORTABLE && left.1 > right.1 => Some(left),
+        _ => right.or(left),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +224,59 @@ mod tests {
         assert_eq!(place(100., 380.), (100., bar(380., false)));
         assert_eq!(place(-90., -90.), (8., bar(38., false)));
         assert_eq!(place(900., 900.), (492., bar(756., true)));
+    }
+
+    #[test]
+    fn a_panel_goes_to_the_side_with_room() {
+        let free = Rect::new(0., 0., 1200., 800.);
+        let under = |area: &Rect| Rect::new(area.right() - 376., area.bottom() + GAP, 376., 36.);
+        let place = |area: Rect| beside(&area, &under(&area), &free);
+        let (x, width, room) = place(Rect::new(100., 200., 500., 300.)).unwrap();
+        assert_eq!((x, width, room.y, room.upwards), (608., 420., 200., false));
+        // Only the left has room.
+        let (x, width, _) = place(Rect::new(600., 200., 500., 300.)).unwrap();
+        assert_eq!((x, width), (172., 420.));
+        // Near the foot of the display it grows upwards.
+        let (_, _, room) = place(Rect::new(100., 690., 500., 60.)).unwrap();
+        assert_eq!((room.y, room.upwards), (750., true));
+        assert_eq!(place(Rect::new(100., 200., 1000., 300.)), None);
+    }
+
+    #[test]
+    fn a_panel_beside_the_selection_covers_neither_that_nor_the_bar() {
+        let free = Rect::new(0., 30., 1200., 770.);
+        let mut found = 0;
+        for index in 0..10 * 10 * 6 * 6 {
+            let (column, row) = (index % 10, index / 10 % 10);
+            let (wide, tall) = (index / 100 % 6, index / 600);
+            let area = Rect::new(
+                column as f32 * 118.,
+                30. + row as f32 * 75.,
+                20. + wide as f32 * 150.,
+                20. + tall as f32 * 120.,
+            );
+            if area.right() > free.right() || area.bottom() > free.bottom() {
+                continue;
+            }
+            let place = bar(&area, free.y, free.bottom() - GAP, 36., 0.);
+            let left = (area.right() - 376.).max(GAP);
+            let bar = Rect::new(left, place.y, 376., 36.);
+            let Some((x, width, room)) = beside(&area, &bar, &free) else {
+                continue;
+            };
+            let y = if room.upwards {
+                room.y - room.height
+            } else {
+                room.y
+            };
+            let panel = Rect::new(x, y, width, room.height);
+            assert!(panel.intersect(&area).is_empty(), "{area:?} {panel:?}");
+            assert!(panel.intersect(&bar).is_empty(), "{bar:?} {panel:?}");
+            assert_eq!(panel.intersect(&free), panel, "{area:?}");
+            assert!(panel.height >= 160. && panel.width >= 280., "{panel:?}");
+            found += 1;
+        }
+        assert!(found > 500, "{found}");
     }
 
     #[test]

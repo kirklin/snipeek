@@ -249,6 +249,7 @@ pub fn title(command: Command) -> &'static str {
         Command::DelayedCapture => tr("延时截图", "Delayed capture"),
         Command::Pin => tr("贴图", "Pin clipboard"),
         Command::Text => tr("识别文字", "Recognize text"),
+        Command::Translate => tr("翻译屏幕", "Translate screen"),
         Command::Measure => tr("测量", "Measure"),
         Command::LongCapture => tr("长截图", "Long capture"),
         Command::Record => tr("录屏", "Record screen"),
@@ -289,6 +290,7 @@ fn menu(
         item(Command::Capture),
         item(Command::DelayedCapture),
         item(Command::Text),
+        item(Command::Translate),
         item(Command::Measure),
         item(Command::LongCapture),
         item(Command::Record),
@@ -374,6 +376,7 @@ pub fn run(command: Command, cx: &mut App) {
         Command::Capture => capture(Mode::Capture, None, cx),
         Command::DelayedCapture => capture_later(None, cx),
         Command::Text => capture(Mode::Text, None, cx),
+        Command::Translate => capture(Mode::Translate, None, cx),
         Command::Measure => capture(Mode::Measure, None, cx),
         Command::LongCapture => capture(Mode::LongCapture, None, cx),
         Command::Record => match Snipeek::get(cx).recorder {
@@ -438,12 +441,12 @@ fn capture(mode: Mode, area: Option<(u32, Rect)>, cx: &mut App) {
         preferences::open(Page::Access, cx);
         return;
     }
-    // The same keys that start measuring end it.
+    // The same keys that start measuring or translating end it.
     let overlays = &Snipeek::get(cx).overlays;
-    let is_measuring = overlays
+    let ends = overlays
         .iter()
-        .any(|window| window.read(cx).is_ok_and(Overlay::is_measuring));
-    if mode == Mode::Measure && is_measuring {
+        .any(|window| window.read(cx).is_ok_and(|overlay| overlay.ends_with(mode)));
+    if ends {
         overlay::close_all(cx);
         return;
     }

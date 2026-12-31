@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -16,6 +16,7 @@ pub enum Command {
     DelayedCapture,
     Pin,
     Text,
+    Translate,
     Measure,
     LongCapture,
     Record,
@@ -26,11 +27,12 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Capture,
         Self::DelayedCapture,
         Self::Pin,
         Self::Text,
+        Self::Translate,
         Self::Measure,
         Self::LongCapture,
         Self::Record,
@@ -46,6 +48,7 @@ impl Command {
             Self::DelayedCapture => "delayed_capture",
             Self::Pin => "pin",
             Self::Text => "text",
+            Self::Translate => "translate",
             Self::Measure => "measure",
             Self::LongCapture => "long_capture",
             Self::Record => "record",
@@ -124,6 +127,10 @@ impl FileType {
 pub struct Settings {
     /// The keys of each command, written like `cmd+shift+KeyA`. Commands without keys are absent.
     pub shortcuts: BTreeMap<Command, String>,
+    /// The commands that were given their usual keys once. Whoever takes those away does not get
+    /// them again.
+    #[serde(default = "first_with_keys")]
+    pub given_keys: BTreeSet<Command>,
     pub language: Language,
     pub theme: ThemeChoice,
     pub save_folder: PathBuf,
@@ -145,6 +152,10 @@ pub struct Settings {
     pub pixels: bool,
     /// Days captures are kept for, or 0 to keep them until they are deleted.
     pub keep_days: u32,
+    /// Whether text that is copied from a picture has its lines, or only its paragraphs.
+    pub keep_breaks: bool,
+    /// The language to translate to, or nothing to go by what is to be translated.
+    pub translate_to: Option<String>,
     /// Whether long captures scroll the page by themselves.
     pub long_scrolls: bool,
     pub record_audio: bool,
@@ -174,6 +185,7 @@ pub fn default_shortcuts() -> BTreeMap<Command, String> {
         (Command::Pin, "F3"),
         (Command::TogglePins, "shift+F3"),
         (Command::Text, "alt+F1"),
+        (Command::Translate, "alt+F2"),
         (Command::Measure, "shift+F1"),
     ];
     shortcuts
@@ -181,10 +193,17 @@ pub fn default_shortcuts() -> BTreeMap<Command, String> {
         .into()
 }
 
+/// The commands with usual keys in versions that did not note which they were.
+fn first_with_keys() -> BTreeSet<Command> {
+    use Command::{Capture, Measure, Pin, Text, TogglePins};
+    [Capture, Pin, TogglePins, Text, Measure].into()
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             shortcuts: default_shortcuts(),
+            given_keys: default_shortcuts().into_keys().collect(),
             language: Language::default(),
             theme: ThemeChoice::default(),
             save_folder: dirs::picture_dir()
@@ -200,6 +219,8 @@ impl Default for Settings {
             color_format: ColorFormat::default(),
             pixels: false,
             keep_days: 30,
+            keep_breaks: false,
+            translate_to: None,
             long_scrolls: true,
             record_audio: false,
             record_microphone: false,
@@ -227,10 +248,22 @@ impl Settings {
         let Ok(text) = std::fs::read_to_string(&path) else {
             return Self::default();
         };
-        serde_json::from_str(&text).unwrap_or_else(|_| {
+        let settings = serde_json::from_str(&text).unwrap_or_else(|_| {
             let _ = std::fs::rename(&path, path.with_extension("damaged.json"));
             Self::default()
-        })
+        });
+        settings.with_new_keys()
+    }
+
+    /// Gives commands that are new in this version their usual keys, unless those are taken.
+    fn with_new_keys(mut self) -> Self {
+        for (command, keys) in default_shortcuts() {
+            let is_taken = self.shortcuts.values().any(|taken| *taken == keys);
+            if self.given_keys.insert(command) && !is_taken {
+                self.shortcuts.entry(command).or_insert(keys);
+            }
+        }
+        self
     }
 
     pub fn save(&self, home: &Path) -> Result<()> {
@@ -272,6 +305,29 @@ mod tests {
         settings.looks.insert("arrow".into(), look);
         settings.save(&folder.0).unwrap();
         assert_eq!(Settings::load(&folder.0), settings);
+    }
+
+    #[test]
+    fn a_new_command_gets_its_keys_once() {
+        let folder = Folder::new();
+        let load = |text: &str| {
+            std::fs::write(folder.0.join("settings.json"), text).unwrap();
+            Settings::load(&folder.0)
+        };
+        // As an earlier version left them, without keys for reading text.
+        let settings = load(r#"{"shortcuts": {"capture": "F1"}}"#);
+        let keys = |settings: &Settings, command| settings.shortcuts.get(&command).cloned();
+        assert_eq!(keys(&settings, Command::Translate), Some("alt+F2".into()));
+        assert_eq!(keys(&settings, Command::Text), None);
+        // Once they were taken away, they stay away.
+        let mut settings = settings;
+        settings.shortcuts.remove(&Command::Translate);
+        settings.save(&folder.0).unwrap();
+        assert_eq!(Settings::load(&folder.0), settings);
+        // Keys that do something else go on doing that.
+        let settings = load(r#"{"shortcuts": {"record": "alt+F2"}}"#);
+        assert_eq!(keys(&settings, Command::Record), Some("alt+F2".into()));
+        assert_eq!(keys(&settings, Command::Translate), None);
     }
 
     #[test]

@@ -2,27 +2,26 @@
 
 mod codes;
 mod past;
+mod reading;
+mod translated;
 
 use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext, BorderStyle, Bounds, ClickEvent, Context, CursorStyle, Div, Entity,
-    FocusHandle, Focusable, HitboxBehavior, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba, ScrollDelta,
-    ScrollEvent, SharedString, Styled, Subscription, Task, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowKind, WindowOptions, canvas, div, fill, point, prelude::*, px, quad, rgba,
-    size,
+    FocusHandle, Focusable, HitboxBehavior, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba,
+    ScrollDelta, ScrollEvent, SharedString, Styled, Subscription, Task, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, canvas, div, fill, point,
+    prelude::*, px, quad, rgba, size,
 };
 use snipeek_core::annotation::{Annotation, Handle};
 use snipeek_core::color::{ColorFormat, Legibility, Rgb, contrast, legibility};
 use snipeek_core::measure::{Gap, fit, gap};
-use snipeek_core::ocr::{
-    Place, TextLine, full_text, nearest, rects_between, sensitive_rects, text_between, within,
-};
 use snipeek_core::{Bitmap, Rect, layout};
 use snipeek_platform::capture::DisplayShot;
 use snipeek_platform::color::ToSrgb;
-use snipeek_platform::translate::{Outcome, translate};
+use snipeek_platform::translate::{Answer, Outcome, translate_all};
 use snipeek_platform::windows::WindowInfo;
 use snipeek_platform::{elements, input, ocr, panel, pasteboard};
 use snipeek_store::Shot;
@@ -45,6 +44,8 @@ use crate::{float, long, loupe, notice, pin, recorder, toolbar};
 use codes::Codes;
 use past::Past;
 pub use past::{edit, edit_on};
+use reading::{Ahead, Reading};
+use translated::Translated;
 
 type At = snipeek_core::Point;
 
@@ -67,7 +68,7 @@ const TOLERANCE: u8 = 12;
 const LOUPE: (i32, i32) = (19, 13);
 const LOUPE_CELL: f32 = 8.;
 /// The buttons after the tools and the dividers before and between them.
-const ACTIONS: (usize, usize) = (6, 2);
+const ACTIONS: (usize, usize) = (7, 2);
 const MENU: f32 = 220.;
 /// How wide and how high the fields are in which a size is typed.
 const SIZING: (f32, f32) = (252., 76.);
@@ -82,6 +83,7 @@ const FRAME: (f32, f32) = (2., 10.);
 pub enum Mode {
     Capture,
     Text,
+    Translate,
     Measure,
     LongCapture,
     Record,
@@ -117,6 +119,8 @@ enum Menu {
     More,
     /// What the QR codes in the selection say.
     Codes,
+    /// What the screen can be translated to.
+    Languages,
 }
 
 /// Where the toolbar goes, in points from the top left of the display.
@@ -139,26 +143,6 @@ struct Sizing {
 enum Kept {
     Gap(Gap, At),
     Area(Rect),
-}
-
-/// The text of the whole display, read while the area is still being chosen.
-enum Ahead {
-    Reading,
-    Ready(Vec<TextLine>),
-}
-
-/// The recognized text of the selection.
-#[derive(Default)]
-struct Reading {
-    /// Tells the answers for this selection from those for earlier ones.
-    round: u32,
-    /// Whether it takes longer than reading alone does.
-    slow: bool,
-    /// Nothing while the text is still being read.
-    lines: Option<Vec<TextLine>>,
-    chosen: Option<(Place, Place)>,
-    translation: Option<Result<String, String>>,
-    translating: bool,
 }
 
 /// All positions are in pixels of `editor.base`, the picture of the whole display.
@@ -199,6 +183,7 @@ pub struct Overlay {
     measured_from: Option<At>,
     first_color: Option<Rgb>,
     reading: Option<Reading>,
+    translated: Option<Translated>,
     ahead: Option<Ahead>,
     rounds: u32,
     on_backdrop: bool,
@@ -308,6 +293,7 @@ pub fn close_all(cx: &mut App) {
             overlay.editor.release(window, cx);
             overlay.surface.release(window, cx);
             overlay.past.release(window, cx);
+            overlay.end_translation(window, cx);
             window.remove_window();
         });
     }
@@ -359,6 +345,7 @@ impl Overlay {
             measured_from: None,
             first_color: None,
             reading: None,
+            translated: None,
             ahead: None,
             rounds: 0,
             on_backdrop: false,
@@ -374,6 +361,9 @@ impl Overlay {
         }
         if mode == Mode::Text && overlay.hovered {
             overlay.read_ahead(cx);
+        }
+        if mode == Mode::Translate && overlay.hovered {
+            overlay.start_translating(cx);
         }
         overlay
     }
@@ -398,6 +388,21 @@ impl Overlay {
 
     pub fn has_selection(&self) -> bool {
         self.phase == Phase::Selected
+    }
+
+    /// Whether the shortcut that opened this closes it as well.
+    pub fn ends_with(&self, mode: Mode) -> bool {
+        match mode {
+            Mode::Measure => self.is_measuring(),
+            Mode::Translate => self.mode == mode,
+            _ => false,
+        }
+    }
+
+    /// Whether text is still being read or translated.
+    pub fn is_busy(&self) -> bool {
+        self.reading.as_ref().is_some_and(Reading::is_busy)
+            || self.translated.as_ref().is_some_and(Translated::is_busy)
     }
 
     pub fn is_measuring(&self) -> bool {
@@ -522,9 +527,11 @@ impl Overlay {
         cx.notify();
         match self.mode {
             Mode::Text => self.read(cx),
+            Mode::Capture if self.reading.is_some() => self.read(cx),
+            Mode::Capture => self.keep_translated(window, cx),
             Mode::LongCapture => self.start_long_capture(window, cx),
             Mode::Record => self.start_recording(window, cx),
-            Mode::Capture | Mode::Measure => {}
+            Mode::Measure | Mode::Translate => {}
         }
     }
 
@@ -693,13 +700,6 @@ impl Overlay {
             cx.notify();
             return;
         }
-        if let Some(reading) = &mut self.reading {
-            let start = reading.lines.as_ref().and_then(|lines| nearest(lines, at));
-            reading.chosen = start.map(|place| (place, place));
-            self.drag = Some(Drag::Read);
-            cx.notify();
-            return;
-        }
         self.editor.by_finger = self.stroke.is_down();
         // A finger covers more, but the middle of a small selection still has to move it.
         let shortest = self.selection.width.min(self.selection.height);
@@ -712,16 +712,35 @@ impl Overlay {
             .map(|handle| (handle, handle.position(&self.selection)))
             .filter(|(_, place)| place.distance(at) <= reach)
             .min_by(|(_, a), (_, b)| a.distance(at).total_cmp(&b.distance(at)));
-        if let Some((handle, place)) = handle.filter(|_| !self.editor.is_typing()) {
+        let has_handles =
+            !self.editor.is_typing() && !(self.shows_translation() && self.has_whole());
+        if let Some((handle, place)) = handle.filter(|_| has_handles) {
             let off = At::new(place.x - at.x, place.y - at.y);
             let start = self.selection;
             self.drag = Some(Drag::Resize { handle, off, start });
             return;
         }
         let inside = self.selection.contains(at);
+        let is_near = self.reading.as_ref().is_some_and(|it| it.is_text(at));
+        if self.reading.is_some() && (inside || is_near) {
+            self.press_text(at, event.click_count, event.modifiers.shift);
+            self.drag = Some(Drag::Read);
+            cx.notify();
+            return;
+        }
+        if self.shows_translation() && inside {
+            // A part of the display can be chosen where nothing but all of it is.
+            match self.has_whole() {
+                true => self.phase = Phase::Drawing { from: at },
+                false => self.drag = Some(Drag::Move { last: at }),
+            }
+            cx.notify();
+            return;
+        }
         let (zoom, keys) = (self.zoom(), event.modifiers);
         self.editor.area = self.selection;
         if (inside || self.editor.is_typing())
+            && self.has_tools()
             && self
                 .editor
                 .mouse_down(at, event.click_count, keys, zoom, window, cx)
@@ -750,8 +769,11 @@ impl Overlay {
             // The keys go where the mouse is.
             let _ = panel::make_key(window);
             app::others_lost_mouse(self.display_id, cx);
+            if self.mode == Mode::Translate && self.translated.is_none() {
+                self.start_translating(cx);
+            }
         }
-        let whole = self.whole();
+        let (whole, has_tools) = (self.whole(), self.has_tools());
         match &mut self.drag {
             Some(Drag::Move { last }) => {
                 let (dx, dy) = ((at.x - last.x).round(), (at.y - last.y).round());
@@ -774,15 +796,8 @@ impl Overlay {
                     self.selection = resized;
                 }
             }
-            Some(Drag::Read) => {
-                if let Some(reading) = &mut self.reading
-                    && let (Some(lines), Some((from, _))) = (&reading.lines, reading.chosen)
-                    && let Some(to) = nearest(lines, at)
-                {
-                    reading.chosen = Some((from, to));
-                }
-            }
-            None if self.phase == Phase::Selected => {
+            Some(Drag::Read) => self.drag_text(at),
+            None if self.phase == Phase::Selected && has_tools => {
                 self.editor.mouse_move(at, event.modifiers, cx);
             }
             None if self.phase == Phase::Picking && self.mode != Mode::Measure => {
@@ -796,9 +811,19 @@ impl Overlay {
     fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let at = self.at(event.position);
         self.mouse = at;
-        self.drag = None;
+        let drag = self.drag.take();
         self.editor.mouse_up(cx);
         cx.notify();
+        match drag {
+            Some(Drag::Read) => self.translate_text(cx),
+            Some(Drag::Move { .. } | Drag::Resize { .. }) => {
+                self.keep_translated(window, cx);
+                if self.reading.is_some() {
+                    self.read(cx);
+                }
+            }
+            None => {}
+        }
         if let Some(from) = self.measured_from.take() {
             let area = Rect::from_corners(from, at);
             if area.width.max(area.height) > 4. * self.scale() {
@@ -830,7 +855,7 @@ impl Overlay {
             ScrollDelta::Lines(lines) => lines.y,
             ScrollDelta::Pixels(pixels) => pixels.y.as_f32() / 12.,
         };
-        if self.phase == Phase::Selected && self.reading.is_none() && up.abs() > 0.5 {
+        if self.phase == Phase::Selected && self.has_tools() && up.abs() > 0.5 {
             self.editor.resize(up > 0., cx);
         }
         if self.phase != Phase::Picking || self.targets.is_empty() {
@@ -851,9 +876,15 @@ impl Overlay {
             window.focus(&self.focus, cx);
         } else if self.reading.is_some() && self.mode != Mode::Text {
             self.reading = None;
+        } else if self.shows_translation() && self.mode != Mode::Translate {
+            self.end_translation(window, cx);
+        } else if self.shows_translation() && !self.has_whole() {
+            (self.selection, self.phase) = (self.whole(), Phase::Selected);
+            self.bar_at = None;
         } else if self.past.is_shown() {
             self.end_past(window, cx);
         } else if self.phase == Phase::Selected && self.mode == Mode::Capture {
+            self.end_translation(window, cx);
             self.editor.release(window, cx);
             let base = self.editor.base.clone();
             self.editor = Editor::new(base, Vec::new(), &Snipeek::get(cx).settings);
@@ -883,29 +914,34 @@ impl Overlay {
                 cx.notify();
                 return;
             }
-            if self.reading.is_none() && self.editor.key_down(key, window, cx) {
+            if self.has_tools() && self.editor.key_down(key, window, cx) {
                 self.menu = None;
                 return;
             }
             match name {
-                "," => self.go_through_past(true, window, cx),
-                "." => self.go_through_past(false, window, cx),
-                "tab" if self.reading.is_none() => self.open_sizing(window, cx),
+                "," if !self.shows_translation() => self.go_through_past(true, window, cx),
+                "." if !self.shows_translation() => self.go_through_past(false, window, cx),
+                "space" if self.shows_translation() => self.peek(true, cx),
+                "tab" if self.has_tools() => self.open_sizing(window, cx),
                 "s" if keys.platform && keys.shift => self.save_as(window, cx),
-                "escape" if self.reading.is_some() => self.back(window, cx),
+                "escape" if !self.has_tools() => self.back(window, cx),
                 "escape" => leave(cx),
                 "enter" => self.copy(window, cx),
+                "c" if keys.platform && keys.shift => self.copy_translation(cx),
                 "c" if keys.platform => self.copy(window, cx),
                 "s" if keys.platform => self.save(window, cx),
                 "p" if keys.platform => self.pin(window, cx),
                 "a" if keys.platform => {
                     if let Some(reading) = &mut self.reading {
-                        reading.chosen = everything(reading);
+                        reading.choose_all();
                     }
+                    self.translate_text(cx);
                 }
-                "f" if !keys.platform => self.fit(cx),
-                "d" if !keys.platform => self.on_backdrop = !self.on_backdrop,
-                "left" | "right" | "up" | "down" => self.nudge(name, keys.platform, keys.shift),
+                "f" if !keys.platform && self.has_tools() => self.fit(cx),
+                "d" if !keys.platform && self.has_tools() => self.on_backdrop = !self.on_backdrop,
+                "left" | "right" | "up" | "down" if self.has_tools() => {
+                    self.nudge(name, keys.platform, keys.shift);
+                }
                 _ => {}
             }
             cx.notify();
@@ -1015,7 +1051,9 @@ impl Overlay {
     fn product(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Product> {
         self.editor.finish_typing(window, cx);
         let marks = self.editor.document.items();
-        let mut product = Product::cut(&self.editor.base, self.selection, marks).ok()?;
+        let written = self.with_translation();
+        let screen = written.as_ref().unwrap_or(&self.editor.base);
+        let mut product = Product::cut(screen, self.selection, marks).ok()?;
         let middle = At::new(
             self.selection.x + self.selection.width / 2.,
             self.selection.y + self.selection.height / 2.,
@@ -1025,16 +1063,16 @@ impl Overlay {
         {
             (product.app, product.title) = (window.app.clone(), window.title.clone());
         }
+        // In another language it is a picture of its own.
+        product.is_kept &= !self.is_translated();
         product.on_backdrop = self.on_backdrop;
         Some(product)
     }
 
     fn copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(reading) = &self.reading {
-            let Some(lines) = &reading.lines else { return };
-            let text = match reading.chosen {
-                Some((from, to)) if from != to => text_between(lines, from, to),
-                _ => full_text(lines),
+        if self.reading.is_some() {
+            let Some(text) = self.read_text(cx) else {
+                return;
             };
             leave(cx);
             copy_text(&text, cx);
@@ -1101,174 +1139,6 @@ impl Overlay {
         let (display, area, frame) = (self.display_id, self.area(), self.frame);
         leave(cx);
         cx.defer(move |cx| recorder::prepare(display, area, frame, cx));
-    }
-
-    /// Reads the whole display, which takes a second and is mostly done when an area is chosen.
-    fn read_ahead(&mut self, cx: &mut Context<Self>) {
-        self.ahead = Some(Ahead::Reading);
-        let image = self.editor.base.clone();
-        cx.spawn(async move |this, cx| {
-            let lines = cx
-                .background_spawn(async move { ocr::recognize(&image) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.ahead.is_none() {
-                    return;
-                }
-                match lines {
-                    Ok(lines) => this.ahead = Some(Ahead::Ready(lines)),
-                    Err(error) => {
-                        eprintln!("the display cannot be read: {error:#}");
-                        this.ahead = None;
-                    }
-                }
-                if this.reading.as_ref().is_some_and(|it| it.lines.is_none()) {
-                    this.read(cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Reads the text of the selection.
-    fn read(&mut self, cx: &mut Context<Self>) {
-        cx.notify();
-        self.rounds += 1;
-        let round = self.rounds;
-        let mut reading = Reading {
-            round,
-            ..Reading::default()
-        };
-        if let Some(Ahead::Ready(lines)) = &self.ahead {
-            reading.lines = Some(within(lines, &self.selection));
-            self.reading = Some(reading);
-            return;
-        }
-        self.reading = Some(reading);
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(3)).await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(reading) = &mut this.reading
-                    && reading.round == round
-                {
-                    reading.slow = true;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-        // A small area is read sooner than the rest of the display, a large one is not.
-        let share = self.selection.width * self.selection.height
-            / (self.whole().width * self.whole().height);
-        if self.ahead.is_some() && share > 0.25 {
-            return;
-        }
-        let Ok(image) = self.editor.base.crop(self.selection) else {
-            return;
-        };
-        let origin = self.selection;
-        cx.spawn(async move |this, cx| {
-            let lines = cx
-                .background_spawn(async move { ocr::recognize(&image) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                let Some(reading) = &mut this.reading else {
-                    return;
-                };
-                if reading.round != round || reading.lines.is_some() {
-                    return;
-                }
-                let mut lines = lines.unwrap_or_else(|error| {
-                    eprintln!("the text cannot be read: {error:#}");
-                    Vec::new()
-                });
-                for line in &mut lines {
-                    line.rect = line.rect.translate(origin.x, origin.y);
-                    for unit in &mut line.units {
-                        unit.rect = unit.rect.translate(origin.x, origin.y);
-                    }
-                }
-                reading.lines = Some(lines);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn translate(&mut self, cx: &mut Context<Self>) {
-        let Some(reading) = &mut self.reading else {
-            return;
-        };
-        let Some(lines) = &reading.lines else { return };
-        let text = match reading.chosen {
-            Some((from, to)) if from != to => text_between(lines, from, to),
-            _ => full_text(lines),
-        };
-        if text.is_empty() || reading.translating {
-            return;
-        }
-        reading.translating = true;
-        let target = if is_chinese() { "zh-Hans" } else { "en" };
-        cx.spawn(async move |this, cx| {
-            let outcome = translate(&text, target).await;
-            let _ = this.update(cx, |this, cx| {
-                let Some(reading) = &mut this.reading else { return };
-                reading.translating = false;
-                reading.translation = Some(match outcome {
-                    Outcome::Translated(text) => Ok(text),
-                    Outcome::NotInstalled(_) => Err(tr(
-                        "暂无法翻译，需先在「系统设置 > 通用 > 语言与地区 > 翻译语言」中下载该语言。",
-                        "Download this language first in System Settings > General > Language & Region > Translation Languages.",
-                    )
-                    .into()),
-                    Outcome::NotSupported(_) => {
-                        Err(tr("暂不支持翻译该语言", "This language isn’t supported yet").into())
-                    }
-                    Outcome::Failed(reason) => {
-                        eprintln!("the translation failed: {reason}");
-                        Err(tr("翻译失败，请稍后再试", "Couldn’t translate. Try again.").into())
-                    }
-                });
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// Puts a mosaic over phone numbers, keys and the like.
-    fn hide_private_parts(&mut self, cx: &mut Context<Self>) {
-        let Some(lines) = self
-            .reading
-            .as_ref()
-            .and_then(|reading| reading.lines.as_ref())
-        else {
-            return;
-        };
-        let scale = self.scale();
-        let rects = sensitive_rects(lines);
-        if rects.is_empty() {
-            notice::show(tr("没有找到隐私信息", "Nothing private found"), cx);
-            return;
-        }
-        self.reading = None;
-        self.mode = Mode::Capture;
-        for rect in rects {
-            let pad = 2. * scale;
-            let rect = Rect::new(
-                rect.x - pad,
-                rect.y - pad,
-                rect.width + pad * 2.,
-                rect.height + pad * 2.,
-            );
-            let style = snipeek_core::annotation::Style::default();
-            let shape = snipeek_core::annotation::Shape::Mosaic {
-                rect,
-                block: 10. * scale,
-            };
-            self.editor.document.add(shape, style);
-        }
-        cx.notify();
     }
 
     fn size_label(&self, area: &Rect, cx: &App) -> String {
@@ -1388,61 +1258,9 @@ impl Overlay {
             IconButton::new(id, icon, hint).keys(keys)
         };
         let bar = if let Some(reading) = &self.reading {
-            let empty = reading.lines.as_ref().is_some_and(Vec::is_empty);
-            let label = match &reading.lines {
-                None if reading.slow => tr(
-                    "正在准备，首次识别约需15秒",
-                    "Getting ready, about 15 seconds the first time",
-                )
-                .to_owned(),
-                None => tr("正在识别文字", "Reading text").to_owned(),
-                Some(_) if empty => tr("没有找到文字", "No text found").to_owned(),
-                Some(lines) => {
-                    let count = full_text(lines)
-                        .chars()
-                        .filter(|c| !c.is_whitespace())
-                        .count();
-                    tr(format!("共{count}个字"), format!("{count} characters"))
-                }
-            };
-            div()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .child(toolbar::grip(&host, cx))
-                .child(
-                    div()
-                        .pl(px(4.))
-                        .pr(px(8.))
-                        .text_color(Theme::get(cx).muted)
-                        .child(label),
-                )
-                .child(divider(cx))
-                .child(
-                    button(
-                        "translate",
-                        IconName::Languages,
-                        tr("翻译", "Translate"),
-                        "",
-                    )
-                    .disabled(empty || reading.lines.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| this.translate(cx))),
-                )
-                .child(
-                    button(
-                        "hide",
-                        IconName::EyeOff,
-                        tr("给隐私信息打码", "Hide private info"),
-                        "",
-                    )
-                    .disabled(empty || reading.lines.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| this.hide_private_parts(cx))),
-                )
-                .child(
-                    button("close", IconName::X, tr("关闭", "Close"), "Esc")
-                        .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
-                )
-                .child(self.copy_button(empty || reading.lines.is_none(), roomy, cx))
+            self.reading_bar(reading, roomy, cx)
+        } else if let Some(translated) = self.translated.as_ref().filter(|_| !self.has_tools()) {
+            self.translated_bar(translated, roomy, cx)
         } else {
             let open = |menu: Menu| {
                 cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -1466,6 +1284,18 @@ impl Overlay {
                         "",
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.read(cx))),
+                )
+                .child(
+                    button(
+                        "translate",
+                        IconName::Languages,
+                        tr("翻译", "Translate"),
+                        "",
+                    )
+                    .chosen(self.translated.is_some())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_translation(window, cx);
+                    })),
                 )
                 .child(
                     button("codes", IconName::QrCode, code_hint, "")
@@ -1497,6 +1327,7 @@ impl Overlay {
         let panel = match self.menu {
             Some(Menu::More) => Some(self.menu_height(roomy)),
             Some(Menu::Codes) => Some(self.codes_height(roomy)),
+            Some(Menu::Languages) => None,
             None => toolbar::panel_height(&self.editor, roomy, cx),
         };
         let mut stand = Stand {
@@ -1511,28 +1342,32 @@ impl Overlay {
         stand.panel_above = panel
             .is_some_and(|height| is_panel_above(place.y, height, free, place.second_above, roomy));
         let bar = ui::panel(cx).p(px(3.)).child(bar);
-        if self.reading.is_some() {
+        if !self.has_tools() {
             // How wide it is depends on what was read.
             let bar = bar.absolute().top(px(place.y));
             let bar = match self.bar_at {
                 Some(_) => bar.left(px(place.left)),
                 None => bar.right(px(self.frame.width - place.left - place.width)),
             };
-            return [Some(bar), None, None];
+            let panel = self
+                .translated
+                .as_ref()
+                .and_then(|translated| self.translated_panel(translated, &mut stand, roomy, cx));
+            return [Some(bar), None, panel.filter(|_| self.reading.is_none())];
         }
         let bar = stand.bar(bar);
         let (looks, panel) = toolbar::around(&self.editor, &host, &stand, roomy, cx);
         let menu = self.menu.map(|menu| {
             let (index, width) = match menu {
-                Menu::Codes => (1, Self::CODES_WIDTH),
-                Menu::More => (2, MENU),
+                Menu::Codes => (2, Self::CODES_WIDTH),
+                Menu::More | Menu::Languages => (3, MENU),
             };
             let index = toolbar::BUTTONS.0 + index;
             let middle = stand.left + toolbar::middle_of(index, toolbar::BUTTONS.1 + 1, roomy);
             let place = stand.panel(middle, width, looks.is_some(), roomy);
             match menu {
                 Menu::Codes => place.child(self.codes_panel(roomy, cx)),
-                Menu::More => place.child(self.menu(cx)),
+                Menu::More | Menu::Languages => place.child(self.menu(cx)),
             }
         });
         [Some(bar), looks, menu.or(panel)]
@@ -1643,7 +1478,7 @@ impl Overlay {
             } else {
                 area.y + 8.
             };
-            let can_type = self.reading.is_none();
+            let can_type = self.has_tools();
             let label = div()
                 .id("size-label")
                 .px(px(6.))
@@ -1765,16 +1600,17 @@ impl Overlay {
 
     fn bar_place(&self, roomy: bool) -> BarPlace {
         // Text that was read has no second row.
-        let second = if self.reading.is_some() {
-            0.
-        } else {
+        let second = if self.has_tools() {
             ui::second_row(roomy)
+        } else {
+            0.
         };
         // How wide it is while text is read depends on what is found.
         let width = match &self.reading {
             Some(reading) if reading.slow => 480.,
-            Some(_) => 346.,
-            None => bar_width(roomy),
+            Some(_) => 376.,
+            None if self.has_tools() => bar_width(roomy),
+            None => Self::translated_width(roomy),
         };
         let (room, height) = (self.frame.width, ui::bar_height(roomy));
         let area = self.labelled_area();
@@ -1796,97 +1632,6 @@ impl Overlay {
             width,
             second_above: bar.second_above,
         }
-    }
-
-    fn translation(&self, roomy: bool, cx: &mut Context<Self>) -> Option<Div> {
-        let reading = self.reading.as_ref()?;
-        let theme = Theme::get(cx);
-        let content = match &reading.translation {
-            _ if reading.translating => div()
-                .text_color(theme.muted)
-                .child(tr("正在翻译", "Translating")),
-            Some(Ok(text)) => {
-                let copied = text.clone();
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_initial()
-                    .min_h_0()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .id("translation")
-                            .flex_initial()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .text_size(px(13.))
-                            .line_height(px(20.))
-                            .child(text.clone()),
-                    )
-                    .child(
-                        div().flex().flex_none().justify_end().child(
-                            ui::text_button(
-                                "copy-translation",
-                                tr("复制", "Copy"),
-                                ui::Weight::Plain,
-                                cx,
-                            )
-                            .on_click(move |_, _, cx| {
-                                leave(cx);
-                                copy_text(&copied, cx);
-                            }),
-                        ),
-                    )
-            }
-            Some(Err(reason)) => div().text_color(theme.muted).child(reason.clone()),
-            None => return None,
-        };
-        let area = self.area();
-        let bottom = self.frame.height - layout::GAP;
-        let bar = (self.bar_place(roomy).y, ui::bar_height(roomy));
-        let room = layout::room(&self.labelled_area(), bar, self.top, bottom);
-        let panel = ui::panel(cx)
-            .absolute()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .p(px(12.))
-            .child(content);
-        // Beside the selection rather than over the text in it.
-        let covers = room.upwards && room.y > area.y;
-        let (left, right) = (area.x - 16., self.frame.width - area.right() - 16.);
-        if covers && left.max(right) >= 300. {
-            let width = left.max(right).min(420.);
-            let x = if right >= left {
-                area.right() + layout::GAP
-            } else {
-                area.x - layout::GAP - width
-            };
-            let y = area.y.max(self.top + layout::GAP);
-            // A bar wider than the selection reaches into this side.
-            let end = if bar.0 - y > 200. {
-                bar.0 - layout::GAP
-            } else {
-                bottom
-            };
-            return Some(
-                panel
-                    .left(px(x))
-                    .top(px(y))
-                    .w(px(width))
-                    .max_h(px((end - y).min(520.))),
-            );
-        }
-        let width = area.width.clamp(280., 560.).min(self.frame.width - 16.);
-        let panel = panel
-            .left(px(area.x.min(self.frame.width - width - 8.).max(8.)))
-            .w(px(width))
-            .max_h(px(room.height.min(420.)));
-        Some(if room.upwards {
-            panel.bottom(px(self.frame.height - room.y))
-        } else {
-            panel.top(px(room.y))
-        })
     }
 }
 
@@ -1912,23 +1657,6 @@ fn direction(key: &str) -> (f32, f32) {
         "up" => (0., -1.),
         _ => (0., 1.),
     }
-}
-
-fn everything(reading: &Reading) -> Option<(Place, Place)> {
-    let lines = reading.lines.as_ref()?;
-    let first = lines.iter().position(|line| !line.units.is_empty())?;
-    let last = lines.iter().rposition(|line| !line.units.is_empty())?;
-    let end = Place {
-        line: last,
-        unit: lines[last].units.len() - 1,
-    };
-    Some((
-        Place {
-            line: first,
-            unit: 0,
-        },
-        end,
-    ))
 }
 
 /// Closes the overlays once the current event is done with them.
@@ -2085,25 +1813,18 @@ impl Render for Overlay {
         let picture = self.editor.picture(zoom, window, cx);
         let surface = self.surface.clone();
         let (phase, selection) = (self.phase, self.selection);
-        let chosen: Vec<Rect> = self
-            .reading
-            .as_ref()
-            .and_then(|reading| {
-                let (from, to) = reading.chosen.filter(|(from, to)| from != to)?;
-                Some(rects_between(reading.lines.as_ref()?, from, to))
-            })
-            .unwrap_or_default();
-        let found: Vec<Rect> = self
-            .reading
-            .iter()
-            .flat_map(|reading| reading.lines.iter().flatten())
-            .map(|line| line.rect)
-            .collect();
+        let (chosen, found) = match &self.reading {
+            Some(reading) => reading.marked(),
+            None => Default::default(),
+        };
+        let written = self.written_over();
         let codes: Vec<Rect> = match self.menu {
             Some(Menu::Codes) => self.codes.found.iter().map(|code| code.rect).collect(),
             _ => Vec::new(),
         };
-        let show_handles = phase == Phase::Selected && self.reading.is_none();
+        // The whole display needs no frame.
+        let has_frame = !(self.shows_translation() && self.has_whole());
+        let show_handles = phase == Phase::Selected && has_frame;
         let measuring = self.mode == Mode::Measure && self.hovered;
         let hover_gap = measuring
             .then(|| {
@@ -2146,6 +1867,9 @@ impl Render for Overlay {
                 touch::follow(&view, hitbox, window);
                 let origin = Point::default();
                 surface.paint(origin, zoom, window);
+                for (at, patch) in &written {
+                    patch.paint_part(*at, origin, zoom, window);
+                }
                 picture.paint(lit.unwrap_or(whole), origin, zoom, window, cx);
                 if shaded {
                     let lit: Vec<Rect> = lit.into_iter().collect();
@@ -2154,20 +1878,16 @@ impl Render for Overlay {
                     }
                 }
                 for line in found {
-                    let bounds = place(&line, origin, zoom);
-                    let under = Bounds::new(
-                        point(bounds.left(), bounds.bottom()),
-                        size(bounds.size.width, px(1.)),
-                    );
-                    window.paint_quad(fill(under, rgba(0x2563ebcc)));
+                    let bounds = place(&line, origin, zoom).dilate(px(1.));
+                    window.paint_quad(fill(bounds, theme::READ).corner_radii(px(3.)));
                 }
                 for part in chosen {
-                    window.paint_quad(fill(place(&part, origin, zoom), rgba(0x2563eb55)));
+                    window.paint_quad(fill(place(&part, origin, zoom), theme::CHOSEN_TEXT));
                 }
                 for code in codes {
                     paint_code(place(&code, origin, zoom), window);
                 }
-                if let Some(lit) = lit {
+                if let Some(lit) = lit.filter(|_| has_frame) {
                     paint_selection(place(&lit, origin, zoom), screen, window);
                 }
                 if show_handles {
@@ -2188,22 +1908,28 @@ impl Render for Overlay {
         );
         // Drawing and choosing text leave the controls in place, and pass under them.
         let is_changing = matches!(self.drag, Some(Drag::Move { .. } | Drag::Resize { .. }));
-        if !is_changing && phase == Phase::Selected && self.reading.is_none() {
+        if !is_changing && phase == Phase::Selected && self.has_tools() {
             self.look_for_codes(cx);
         }
         let dragging = self.drag.is_some() || self.editor.is_dragging();
         let panels = !is_changing && phase == Phase::Selected;
         let place = self.bar_place(roomy);
         let bar_above = place.y < self.area().y;
-        let label = (phase == Phase::Selected).then(|| over(self.size(bar_above, cx), !dragging));
+        let has_label = phase == Phase::Selected && has_frame;
+        let label = has_label.then(|| over(self.size(bar_above, cx), !dragging));
         let size = gpui::size(px(self.frame.width), px(self.frame.height));
         let dropper = self.editor.loupe(Point::default(), zoom, size, cx);
         let is_drawing = self.editor.tool().is_some_and(|tool| tool != Tool::Select);
         let has_cross = phase != Phase::Selected
             || self.editor.is_picking_color()
             || (is_drawing && self.selection.contains(self.mouse));
+        let is_text = self
+            .reading
+            .as_ref()
+            .is_some_and(|it| it.is_text(self.mouse));
         let cursor = match has_cross {
             true => CursorStyle::Crosshair,
+            false if is_text => CursorStyle::IBeam,
             false => CursorStyle::Arrow,
         };
         let past = panels.then(|| self.past_bar(roomy, cx)).flatten();
@@ -2229,6 +1955,11 @@ impl Render for Overlay {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_scroll(cx.listener(Self::scroll))
             .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+                if event.keystroke.key == "space" {
+                    this.peek(false, cx);
+                }
+            }))
             .child(painting.absolute().size_full())
             .children(self.editor.keyboard(cx))
             .children(tags)
@@ -2236,7 +1967,7 @@ impl Render for Overlay {
             .children(past.map(|past| motion::appear(past, "past", -6.)))
             .when(panels, |root| {
                 let bars = self.bars(roomy, cx);
-                let translation = self.translation(roomy, cx);
+                let text = self.text_panel(roomy, cx);
                 let away = if place.second_above { 6. } else { -6. };
                 let parts = [("bar", 6.), ("looks", away), ("panel", away)];
                 let bars = bars
@@ -2246,9 +1977,7 @@ impl Render for Overlay {
                         Some(motion::appear(over(part?, !dragging), id, rise))
                     });
                 root.children(bars).children(
-                    translation.map(|panel| {
-                        motion::appear(over(panel, !dragging), "translation-panel", 6.)
-                    }),
+                    text.map(|panel| motion::appear(over(panel, !dragging), "text-panel", 6.)),
                 )
             })
             .children(dropper)

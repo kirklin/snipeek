@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use gpui::{
-    AnyWindowHandle, AppContext, AsyncApp, Context, IntoElement, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, PlatformInput, Render, ScrollDelta,
-    ScrollEvent, Styled, Task, Window, canvas, point, px,
+    AnyWindowHandle, AppContext, AsyncApp, Context, IntoElement, KeyDownEvent, KeyUpEvent,
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent,
+    PlatformInput, Render, ScrollDelta, ScrollEvent, Styled, Task, Window, canvas, point, px,
 };
 use snipeek::app::{self, Snipeek};
 use snipeek::output::Product;
@@ -103,12 +103,18 @@ async fn step(line: &str, folder: &std::path::Path, cx: &mut AsyncApp) -> Result
         alt: rest.contains(&"alt"),
         ..Default::default()
     };
+    let clicks = match () {
+        _ if rest.contains(&"triple") => 3,
+        _ if rest.contains(&"double") => 2,
+        _ => 1,
+    };
 
     let event = match name {
         "open" => {
             let mode = match rest[0] {
                 "capture" => Mode::Capture,
                 "text" => Mode::Text,
+                "translate" => Mode::Translate,
                 "measure" => Mode::Measure,
                 other => bail!("no such mode: {other}"),
             };
@@ -504,6 +510,24 @@ async fn step(line: &str, folder: &std::path::Path, cx: &mut AsyncApp) -> Result
             unsafe { std::env::set_var("TRIAL_TARGET", rest.first().unwrap_or(&"")) };
             None
         }
+        // Until text is read and translated.
+        "ready" => {
+            let start = std::time::Instant::now();
+            let is_busy = |cx: &mut AsyncApp| {
+                cx.update(|cx| {
+                    let overlays = &Snipeek::get(cx).overlays;
+                    let mut read = overlays.iter().map(|window| window.read(cx));
+                    read.any(|overlay| overlay.is_ok_and(overlay::Overlay::is_busy))
+                })
+            };
+            while is_busy(cx) && start.elapsed() < Duration::from_secs(40) {
+                cx.background_executor()
+                    .timer(Duration::from_millis(20))
+                    .await;
+            }
+            println!("ready after {} ms", start.elapsed().as_millis());
+            None
+        }
         "wait" => {
             let time = Duration::from_millis(number(0)? as u64);
             cx.background_executor().timer(time).await;
@@ -563,6 +587,19 @@ async fn step(line: &str, folder: &std::path::Path, cx: &mut AsyncApp) -> Result
             })?;
             None
         }
+        // As long as a key is held: `hold space`, then `free space`.
+        "hold" | "free" => {
+            let keystroke = Keystroke::parse(String::leak(rest[0].to_owned()))?;
+            let event = match name {
+                "hold" => PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke,
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                _ => PlatformInput::KeyUp(KeyUpEvent { keystroke }),
+            };
+            Some(event)
+        }
         "key" => {
             let key = Keystroke::parse(String::leak(rest[0].to_owned()))?;
             target(cx)?.update(cx, |_, window, cx| window.dispatch_keystroke(key, cx))?;
@@ -577,14 +614,14 @@ async fn step(line: &str, folder: &std::path::Path, cx: &mut AsyncApp) -> Result
             button: MouseButton::Left,
             position: at()?,
             modifiers,
-            click_count: if rest.contains(&"double") { 2 } else { 1 },
+            click_count: clicks,
             first_mouse: false,
         })),
         "up" => Some(PlatformInput::MouseUp(MouseUpEvent {
             button: MouseButton::Left,
             position: at()?,
             modifiers,
-            click_count: if rest.contains(&"double") { 2 } else { 1 },
+            click_count: clicks,
         })),
         "scroll" => Some(PlatformInput::Scroll(ScrollEvent {
             position: at()?,
@@ -707,6 +744,10 @@ fn words(x: f32, y: f32, size: f32, text: &str) -> (Shape, Style) {
 
 /// The screen, with two QR codes at the lower left.
 fn page() -> Result<Bitmap> {
+    // Any picture of the size of the made-up screen can stand in for it.
+    if let Some(path) = std::env::var_os("TRIAL_SCREEN") {
+        return Bitmap::decode(&std::fs::read(path)?, 2.);
+    }
     let mut page = text_page()?;
     let codes = Bitmap::decode(include_bytes!("../crates/platform/tests/codes.png"), 2.)?;
     let mut pixels = page.pixels.to_vec();

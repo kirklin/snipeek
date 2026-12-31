@@ -98,6 +98,10 @@ impl Theme {
     }
 }
 
+/// Behind text in a picture that can be chosen, and behind what is chosen.
+pub const READ: Rgba = Rgba { a: 0.12, ..FRAME };
+pub const CHOSEN_TEXT: Rgba = Rgba { a: 0.38, ..FRAME };
+
 /// The frame around what is captured, which must be seen at once.
 pub const FRAME: Rgba = Rgba {
     r: 0.23,

@@ -620,6 +620,7 @@ impl Preferences {
                     Command::Capture,
                     Command::DelayedCapture,
                     Command::Text,
+                    Command::Translate,
                     Command::Measure,
                     Command::LongCapture,
                     Command::Record,

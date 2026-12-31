@@ -386,6 +386,7 @@ impl Overlay {
         self.editor.finish_typing(window, cx);
         self.editor.close_panels(cx);
         self.close_sizing(window, cx);
+        self.end_translation(window, cx);
         (self.menu, self.drag, self.reading) = (None, None, None);
         self.codes.forget();
         self.targets.clear();
