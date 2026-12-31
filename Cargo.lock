@@ -5071,7 +5071,7 @@ dependencies = [
 
 [[package]]
 name = "snipeek"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5093,7 +5093,7 @@ dependencies = [
 
 [[package]]
 name = "snipeek-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "cosmic-text",
@@ -5107,7 +5107,7 @@ dependencies = [
 
 [[package]]
 name = "snipeek-platform"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5139,7 +5139,7 @@ dependencies = [
 
 [[package]]
 name = "snipeek-store"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
