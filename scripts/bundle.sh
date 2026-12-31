@@ -11,6 +11,7 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/snipeek "$app/Contents/MacOS/snipeek"
 cp assets/Snipeek.icns "$app/Contents/Resources/Snipeek.icns"
+cp LICENSE "$app/Contents/Resources/LICENSE"
 python3 scripts/licenses.py "$app/Contents/Resources/Licenses.txt"
 sed "s/VERSION/$version/" assets/Info.plist > "$app/Contents/Info.plist"
 

@@ -44,6 +44,11 @@ for package in sorted((packages[id] for id in used - own), key=lambda p: p["name
             texts.setdefault(text, []).append(name)
 
 line = "\n\n" + "-" * 72 + "\n\n"
-parts = ["Snipeek uses the following open source software.\n\n" + "\n\n".join(listed)]
+own_license = (
+    "Snipeek is free software under the GNU General Public License, version 3, which is in the file\n"
+    "LICENSE beside this one. Its source code is at https://github.com/kirklin/snipeek."
+)
+parts = [own_license]
+parts += ["Snipeek uses the following open source software.\n\n" + "\n\n".join(listed)]
 parts += [", ".join(names) + "\n\n" + text for text, names in texts.items()]
 pathlib.Path(sys.argv[1]).write_text(line.join(parts) + "\n")

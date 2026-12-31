@@ -133,6 +133,8 @@ GitHub Actions 构建完成后，在保存私钥的 Mac 上公开发布。安装
 ./scripts/publish.sh
 ```
 
-## 第三方许可
+## 许可证
+
+Snipeek 使用 [GPL-3.0](../LICENSE)，安装包中附有许可证和源代码的地址。
 
 打包时，`scripts/licenses.py` 会把用到的第三方代码和许可证写入 `Snipeek.app/Contents/Resources/Licenses.txt`。没有写明许可证的依赖会使打包失败。
